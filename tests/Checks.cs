@@ -479,6 +479,15 @@ namespace ScheduleWidget.Checks
                     content.Arrange(new Rect(0, 0, 800, 600));
                 }
                 Run("Update confirmation keeps long notes readable and installation actions on screen", UpdateConfirmationLayout);
+                Run("Schedule editor keeps save controls visible in limited popup space", DayEditorLimitedHeight);
+                Run("Long schedule details preserve scrolling, multi-day editing, save and cancel", DayEditorLongContent);
+                Run("Schedule popups fit tall calendars and negative monitor coordinates at different DPI", DayPopupScreenPlacement);
+                Run("Dragging the schedule title preserves draft, scroll and independent popup position", DayPopupDragging);
+                Run("Schedule popup drags stop safely on Escape, capture loss, display changes and close", DayPopupDragInterruption);
+                Run("Both schedule previews exclude completed items and order, limit and expand pending dates", SchedulePreviewSummaries);
+                Run("Schedule previews use the visible day or month range and handle date limits", SchedulePreviewPageBoundaries);
+                Run("Preview rows navigate to their current date and ignore completed or deleted schedules", SchedulePreviewNavigation);
+                Run("Both arrow hover handlers switch direction and cancel pending previews", SchedulePreviewHoverDirections);
                 Require(mini.FindName("WeekCalendar") != null, "Mini calendar was not constructed.");
 
                 bool calendarClosed = false;

@@ -290,7 +290,7 @@ namespace ScheduleWidget
         private void DeletePlaylist_Click(object sender, RoutedEventArgs e)
         {
             var selected = playlist;
-            if (selected == null || MessageBox.Show(DialogOwner, "‘" + selected.Name + "’ 플레이리스트를 삭제할까요?\n목록에 담긴 원본 음악 파일은 삭제하지 않습니다.",
+            if (selected == null || AppDialog.Show(DialogOwner, "‘" + selected.Name + "’ 플레이리스트를 삭제할까요?\n목록에 담긴 원본 음악 파일은 삭제하지 않습니다.",
                 "플레이리스트 삭제", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             DeletePlaylist(selected);
         }

@@ -356,6 +356,7 @@ namespace ScheduleWidget
 
         private void CloseDayPopup()
         {
+            ResetDayPopupPosition();
             reopenDayAfterLowering = false;
             if (MiniDateInput != null) MiniDateInput.IsDropDownOpen = false;
             if (MiniEndDateInput != null) MiniEndDateInput.IsDropDownOpen = false;
@@ -437,7 +438,9 @@ namespace ScheduleWidget
 
         private void PrepareDayDetails(DateTime day)
         {
+            ResetDayPopupPosition();
             dayPopupDay = selectedDay = day.Date;
+            DayContentScroll.ScrollToTop();
             ResetMiniEditor(day.Date);
             MiniEditorPanel.Visibility = Visibility.Collapsed;
             RefreshDaySchedules();
@@ -446,9 +449,8 @@ namespace ScheduleWidget
         private void OpenDayPopupAt(FrameworkElement anchor)
         {
             DayPopup.PlacementTarget = WeekCalendar;
-            double center = anchor.TranslatePoint(new Point(anchor.ActualWidth / 2, 0), WeekCalendar).X;
-            DayPopup.HorizontalOffset = Math.Max(0, Math.Min(center - DayBubble.Width / 2, WeekCalendar.ActualWidth - DayBubble.Width));
-            DayBubbleTail.Margin = new Thickness(Math.Max(16, Math.Min(center - DayPopup.HorizontalOffset - 12, DayBubble.Width - 40)), 0, 0, 0);
+            dayPopupAnchorCenter = anchor.TranslatePoint(new Point(anchor.ActualWidth / 2, 0), WeekCalendar).X;
+            ConstrainDayPopup();
             DayPopup.StaysOpen = false;
             RemeasurePopup(DayPopup);
             DayPopup.IsOpen = true;
@@ -461,17 +463,15 @@ namespace ScheduleWidget
 
         private void DayPopup_Opened(object sender, EventArgs e)
         {
-            bool below = DayBubble.PointToScreen(new Point()).Y >= WeekCalendar.PointToScreen(new Point()).Y;
-            DayBubbleFace.Margin = below ? new Thickness(0, 10, 0, 0) : new Thickness(0, 0, 0, 10);
-            DayBubbleTail.VerticalAlignment = below ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-            DayBubbleTail.Data = Geometry.Parse(below ? "M0,11 L12,0 L24,11" : "M0,0 L12,11 L24,0");
+            ConstrainDayPopup();
+            UpdateDayPopupTail();
         }
 
         private void DayBubble_SizeChanged(object sender, SizeChangedEventArgs e)
         {
             if (DayPopup.IsOpen) Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (DayPopup.IsOpen) DayPopup_Opened(null, EventArgs.Empty);
+                if (DayPopup.IsOpen) UpdateDayPopupTail();
             }));
         }
 
@@ -650,11 +650,13 @@ namespace ScheduleWidget
 
         private void DayPopup_Closed(object sender, EventArgs e)
         {
+            EndDayPopupDrag();
             if (keepDayPopupState)
             {
                 DayPopup.StaysOpen = false;
                 return;
             }
+            ResetDayPopupPosition();
             miniEditId = null;
             selectedDay = null;
             miniDateInvalid = false;
@@ -679,6 +681,7 @@ namespace ScheduleWidget
         {
             if (e.Key != Key.Escape) return;
             e.Handled = true;
+            if (dayPopupDragPointer.HasValue) { EndDayPopupDrag(); return; }
             if (MiniDateInput.IsDropDownOpen) MiniDateInput.IsDropDownOpen = false;
             else if (MiniEndDateInput.IsDropDownOpen) MiniEndDateInput.IsDropDownOpen = false;
             else DayPopup.IsOpen = false;
@@ -692,7 +695,7 @@ namespace ScheduleWidget
 
         private void MiniDateInput_CalendarClosed(object sender, RoutedEventArgs e)
         {
-            DayPopup.StaysOpen = false;
+            DayPopup.StaysOpen = dayPopupDragPointer.HasValue;
         }
 
     }

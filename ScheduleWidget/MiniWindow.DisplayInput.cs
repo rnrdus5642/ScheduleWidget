@@ -16,6 +16,7 @@ namespace ScheduleWidget
             resettingScreenInput = true;
             try
             {
+                EndDayPopupDrag();
                 FinishCalendarModeTransition();
                 // RDP/display transitions can lose MouseUp/DragCompleted. Clear the interaction before releasing
                 // capture, so lost-capture callbacks do not save intermediate coordinates from the old monitor.

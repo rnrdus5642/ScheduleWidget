@@ -188,7 +188,7 @@ namespace ScheduleWidget
             catch (Exception ex) when (ex is Win32Exception || ex is InvalidOperationException)
             {
                 var owner = (source == null ? null : Window.GetWindow(source)) ?? (Window)UnifiedSettings ?? this;
-                MessageBox.Show(owner, "브라우저를 열지 못했습니다. 아래 주소로 직접 접속해 주세요.\n\n" + url,
+                AppDialog.Show(owner, "브라우저를 열지 못했습니다. 아래 주소로 직접 접속해 주세요.\n\n" + url,
                     "홈페이지 열기", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }

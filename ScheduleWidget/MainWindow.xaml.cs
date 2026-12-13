@@ -390,7 +390,7 @@ namespace ScheduleWidget
 
                 if (!string.IsNullOrWhiteSpace(loadResult.WarningMessage))
                 {
-                    System.Windows.MessageBox.Show(
+                    AppDialog.Show(
                         this,
                         loadResult.WarningMessage,
                         "일정 데이터 복구",
@@ -406,7 +406,7 @@ namespace ScheduleWidget
                 ErrorLog.Write("load", ex);
                 string message = ex.Message + Environment.NewLine + Environment.NewLine + "앱을 종료합니다. 일정 파일은 바꾸지 않았습니다.";
                 if (loadFailedOverride != null) { loadFailedOverride(message); return false; }
-                System.Windows.MessageBox.Show(
+                AppDialog.Show(
                     this,
                     message,
                     "일정 데이터 오류",
@@ -436,7 +436,7 @@ namespace ScheduleWidget
             {
                 string warningMessage = _startupWarningMessage;
                 _startupWarningMessage = null;
-                System.Windows.MessageBox.Show(
+                AppDialog.Show(
                     this,
                     warningMessage + Environment.NewLine + "앱은 계속 실행되지만 Windows 로그인 시 자동으로 시작되지 않을 수 있습니다.",
                     "자동 시작 설정",
@@ -786,7 +786,7 @@ namespace ScheduleWidget
                 if (showError && !_saveErrorShown)
                 {
                     _saveErrorShown = true;
-                    System.Windows.MessageBox.Show(
+                    AppDialog.Show(
                         this,
                         ex.Message + Environment.NewLine + "변경 내용은 현재 실행 중에만 유지됩니다.",
                         "일정 데이터 저장 오류",

@@ -12,6 +12,24 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Styles/AuxiliaryStyles.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+        <Style x:Key="SchedulePreviewButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="3,2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource MiniHoverBrush}"/></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource MiniHoverBrush}"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.65"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value></Setter>
+        </Style>
         <Style x:Key="WeekArrow" TargetType="Button">
             <Setter Property="Width" Value="24"/><Setter Property="Height" Value="22"/>
             <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource AuxInkBrush}"/>
@@ -702,7 +720,7 @@
                 </ScrollViewer>
             </Border>
         </Popup>
-        <!-- › hover: summary of the schedules after this page; content and placement in MiniWindow.UpcomingPreview.cs. -->
+        <!-- Arrow hover: incomplete schedules before/after this page; rows navigate to their date. -->
         <Popup x:Name="UpcomingPopup" Placement="Custom" AllowsTransparency="True" StaysOpen="True" Focusable="False" PopupAnimation="Fade"/>
         <!-- Right-click menu for one schedule block: a small speech bubble above the block with 수정 / 완료 / 삭제. -->
         <Popup x:Name="BlockPopup" Placement="Custom" AllowsTransparency="True" StaysOpen="False" PopupAnimation="Fade">
@@ -735,21 +753,35 @@
                       HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False"/>
             </Grid>
         </Popup>
-        <Popup x:Name="DayPopup" Placement="Top" AllowsTransparency="True" StaysOpen="False"
+        <Popup x:Name="DayPopup" Placement="Custom" AllowsTransparency="True" StaysOpen="False"
                PopupAnimation="Fade" Opened="DayPopup_Opened" Closed="DayPopup_Closed">
             <Grid x:Name="DayBubble" Width="380" PreviewKeyDown="DayPopup_KeyDown" GotKeyboardFocus="DayBubble_GotKeyboardFocus" SizeChanged="DayBubble_SizeChanged">
             <Border x:Name="DayBubbleFace" Background="{DynamicResource AuxSurfaceBrush}" BorderBrush="{DynamicResource AuxHairlineBrush}"
                     BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,10">
-                <StackPanel>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
                     <Grid Margin="0,0,0,10">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBlock x:Name="DayPopupTitle" Style="{StaticResource AuxSectionTitle}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <Thumb x:Name="DayPopupDragHandle" Background="Transparent" Cursor="SizeAll" Focusable="False" Margin="0,0,8,0"
+                               DragStarted="DayPopupDrag_Started" DragDelta="DayPopupDrag_Delta" DragCompleted="DayPopupDrag_Completed"
+                               ToolTip="끌어서 일정창 이동" AutomationProperties.Name="일정창 이동">
+                            <Thumb.Template><ControlTemplate TargetType="Thumb">
+                                <Border Background="{TemplateBinding Background}"/>
+                            </ControlTemplate></Thumb.Template>
+                        </Thumb>
+                        <TextBlock x:Name="DayPopupTitle" Style="{StaticResource AuxSectionTitle}" Margin="0,0,8,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
                         <Button x:Name="CloseDayBubble" Grid.Column="1" Width="28" Height="28" Padding="0" MinHeight="28"
                                 Style="{StaticResource AuxCompactButton}" Click="CloseDayPopup_Click" ToolTip="닫기" AutomationProperties.Name="일정 말풍선 닫기">
                             <Path Data="M1,1 L11,11 M11,1 L1,11" Stroke="{DynamicResource AuxInkBrush}" StrokeThickness="1.5" Width="12" Height="12"/>
                         </Button>
                     </Grid>
-                    <ScrollViewer x:Name="DaySchedulesScroll" MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="DayContentScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <StackPanel>
                         <ItemsControl x:Name="DaySchedules">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
@@ -790,7 +822,6 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                    </ScrollViewer>
                     <TextBlock x:Name="MiniScheduleEmpty" Text="이 날에는 일정이 없습니다." Style="{StaticResource AuxCaption}"
                                FontSize="11" Margin="0,2,0,5"/>
                     <!-- While a row's 삭제 waits for its second press: what that does on Google Calendar, for a linked schedule. -->
@@ -831,12 +862,6 @@
                     </StackPanel>
                     <TextBlock x:Name="MiniEditorMessage" TextWrapping="Wrap" Style="{StaticResource AuxCaption}"
                                Foreground="{DynamicResource AuxActionBrush}" FontSize="10" Margin="0,1,0,5"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Content="취소" Width="58" Height="28" Margin="0,0,6,0" Padding="4,0"
-                                Style="{StaticResource AuxCancelCompactButton}" Click="CancelMiniSchedule_Click"/>
-                        <Button Content="저장" Width="58" Height="28" Padding="4,0"
-                                Style="{StaticResource AuxSaveCompactButton}" Click="SaveMiniSchedule_Click" ToolTip="Enter로 저장"/>
-                    </StackPanel>
                     </StackPanel>
                     <!-- The editor's message line while the editor is folded away: what 완료, 삭제 or 저장 just did ("…일정을
                          삭제했습니다."). The open editor shows it in its own place above; no message, no line. -->
@@ -851,7 +876,16 @@
                             </DataTrigger>
                         </Style.Triggers></Style></TextBlock.Style>
                     </TextBlock>
-                </StackPanel>
+                    </StackPanel>
+                    </ScrollViewer>
+                    <StackPanel x:Name="MiniEditorActions" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                                Margin="0,8,0,0" Visibility="{Binding Visibility, ElementName=MiniEditorPanel}">
+                        <Button x:Name="MiniCancelButton" Content="취소" Width="58" Height="28" Margin="0,0,6,0" Padding="4,0"
+                                Style="{StaticResource AuxCancelCompactButton}" Click="CancelMiniSchedule_Click"/>
+                        <Button x:Name="MiniSaveButton" Content="저장" Width="58" Height="28" Padding="4,0"
+                                Style="{StaticResource AuxSaveCompactButton}" Click="SaveMiniSchedule_Click" ToolTip="Enter로 저장"/>
+                    </StackPanel>
+                </Grid>
             </Border>
                 <Path x:Name="DayBubbleTail" Data="M0,0 L12,11 L24,0" Width="24" Height="12"
                       Fill="{DynamicResource AuxSurfaceBrush}" Stroke="{DynamicResource AuxHairlineBrush}" StrokeThickness="1"

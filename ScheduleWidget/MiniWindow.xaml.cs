@@ -81,6 +81,7 @@ namespace ScheduleWidget
             if (player != null || this.musicPlaying != null) MusicWindow.PlaybackChanged += OnPlaybackChanged;
             TrackPopupClose(PlaylistPopup, VolumePopup, RangePopup, QueuePopup, BlockPopup, DayPopup);
             BlockPopup.CustomPopupPlacementCallback = PlaceBlockPopup;
+            DayPopup.CustomPopupPlacementCallback = PlaceDayPopup;
             InitUpcomingPreview(); // › hover: a summary of the schedules after this page (MiniWindow.UpcomingPreview.cs)
             // Restore the calendar board where it was; the window then grows around it for the pets (ApplyPetLayout).
             // (The TODO window's pets use that window as their board instead: see FollowBoard.)
@@ -189,6 +190,7 @@ namespace ScheduleWidget
             PreviewMouseLeftButtonUp += WindowDrag_PreviewMouseUp;
             LostMouseCapture += (s, e) => { if (windowDragging && !IsMouseCaptured) EndWindowDrag(); };
             LocationChanged += (s, e) => PlacePlacementBanner(); // moved while placing: above / below the calendar may swap
+            LocationChanged += (s, e) => RepositionDayPopup();
             // Display / DPI changes (monitors plugged, moved between, scaling changed): Explorer may rebuild the desktop host,
             // so re-attach like the main window does, and keep the window on a screen.
             Microsoft.Win32.SystemEvents.DisplaySettingsChanging += OnDisplayChanging;
@@ -300,6 +302,7 @@ namespace ScheduleWidget
             UpdateWeekRangeLayout();
             RefreshMonthCalendar();
             if (selectedDay.HasValue && DayPopup != null && DayPopup.IsOpen) RefreshDaySchedules();
+            RefreshUpcomingPreview();
         }
 
         // ---- Day cells: kept and updated in place, so moving the range or saving a schedule does not rebuild
@@ -653,6 +656,7 @@ namespace ScheduleWidget
 
         private void WeekCalendar_SizeChanged(object sender, SizeChangedEventArgs e)
         {
+            RepositionDayPopup();
             if (!e.HeightChanged || resizingBoard || changingCalendarMode) return; // pets re-fit once per mode-transition frame
             double basis = PetSizeBasis();
             if (e.PreviousSize.Height > 0 && basis == petBasisSeen) return;

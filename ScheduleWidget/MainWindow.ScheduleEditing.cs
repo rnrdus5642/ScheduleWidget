@@ -49,7 +49,7 @@ namespace ScheduleWidget
             DateTime selectedDate;
             if (!TryGetSelectedDate(out selectedDate))
             {
-                System.Windows.MessageBox.Show(
+                AppDialog.Show(
                     this,
                     "유효한 날짜를 입력해 주세요.",
                     "날짜 확인",
@@ -62,7 +62,7 @@ namespace ScheduleWidget
             if (AddTimeToggle.IsChecked == true &&
                 !FeatureRules.TryScheduleTime(AddTimeInput.Text, out normalizedTime))
             {
-                System.Windows.MessageBox.Show(
+                AppDialog.Show(
                     this,
                     "유효한 시간을 입력해 주세요. (HH:mm)",
                     "시간 확인",
@@ -161,7 +161,7 @@ namespace ScheduleWidget
             if (!picker.SelectedDate.HasValue) error = "종료 날짜를 선택해 주세요.";
             else if (ScheduleItem.TryRange(start, picker.SelectedDate.Value, out endPeriod, out error)) return true;
             if (rangeMessageOverride != null) rangeMessageOverride(error);
-            else System.Windows.MessageBox.Show(this, error, "날짜 확인", MessageBoxButton.OK, MessageBoxImage.Warning);
+            else AppDialog.Show(this, error, "날짜 확인", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
 
@@ -403,7 +403,7 @@ namespace ScheduleWidget
             DateTime selectedDate;
             if (!TryGetInlineEditDate(out selectedDate))
             {
-                System.Windows.MessageBox.Show(
+                AppDialog.Show(
                     this,
                     "유효한 날짜를 입력해 주세요.",
                     "날짜 확인",
@@ -416,7 +416,7 @@ namespace ScheduleWidget
             if (InlineEditTimeToggle.IsChecked == true &&
                 !FeatureRules.TryScheduleTime(InlineEditTimeInput.Text, out normalizedTime))
             {
-                System.Windows.MessageBox.Show(
+                AppDialog.Show(
                     this,
                     "유효한 시간을 입력해 주세요. (HH:mm)",
                     "시간 확인",

@@ -55,6 +55,8 @@
     <Compile Include="BrowserInputChecks.cs" />
     <Compile Include="ConnectivityChecks.cs" />
     <Compile Include="ScheduleEnterChecks.cs" />
+    <Compile Include="DayPopupChecks.cs" />
+    <Compile Include="SchedulePreviewChecks.cs" />
     <Compile Include="CalendarMonitorChecks.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

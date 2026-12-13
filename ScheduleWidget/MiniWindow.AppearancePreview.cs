@@ -62,12 +62,11 @@ namespace ScheduleWidget
                 if (section == "Common")
                 {
                     DayPopupTitle.Text = "새 일정";
-                    DaySchedulesScroll.Visibility = MiniScheduleEmpty.Visibility = NewMiniScheduleButton.Visibility = Visibility.Collapsed;
+                    DaySchedules.Visibility = MiniScheduleEmpty.Visibility = NewMiniScheduleButton.Visibility = Visibility.Collapsed;
                     MiniEditorPanel.Visibility = Visibility.Visible;
                     MiniTitleInput.Text = "새 일정 입력";
                 }
-                else DaySchedulesScroll.Visibility = NewMiniScheduleButton.Visibility = Visibility.Visible;
-                DaySchedulesScroll.MaxHeight = double.PositiveInfinity;
+                else DaySchedules.Visibility = NewMiniScheduleButton.Visibility = Visibility.Visible;
                 DayBubble.Measure(new Size(DayBubble.Width, double.PositiveInfinity));
                 DayBubble.Arrange(new Rect(new Point(), DayBubble.DesiredSize));
                 DayBubble.UpdateLayout();

@@ -583,9 +583,8 @@ namespace ScheduleWidget
                     int q = target.IndexOf('?');
                     var query = q < 0 ? new Dictionary<string, string>() : ParseQuery(target.Substring(q + 1));
                     bool ours = q >= 0 && query.TryGetValue("state", out string gotState) && gotState == state;
-                    string message = !ours ? "" : query.ContainsKey("code") ? "이 창을 닫고 ScheduleWidget에서 로그인 결과를 확인해 주세요." : "구글 로그인이 취소되었습니다.";
-                    byte[] body = Encoding.UTF8.GetBytes("<!doctype html><meta charset=utf-8><title>ScheduleWidget</title>" +
-                        "<body style=\"font-family:sans-serif;padding:40px\"><h2>" + message + "</h2></body>");
+                    byte[] body = Encoding.UTF8.GetBytes(!ours ? "<!doctype html><meta charset=utf-8><title>ScheduleWidget</title>"
+                        : BuildCallbackPage(query.ContainsKey("code")));
                     byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 " + (ours ? "200 OK" : "404 Not Found") +
                         "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
                     try { await stream.WriteAsync(head, 0, head.Length); await stream.WriteAsync(body, 0, body.Length); }
@@ -595,6 +594,44 @@ namespace ScheduleWidget
                     throw new InvalidOperationException("구글 로그인이 취소되었습니다.");
                 }
             }
+        }
+
+        // The page the browser shows after Google sends the user back. Self-contained (no external requests) and styled
+        // like schedule.jwstudio.page. Only fixed text goes in: nothing from the query string is echoed.
+        private static string BuildCallbackPage(bool signedIn)
+        {
+            string badge = signedIn ? "#e3f1eb" : "#f6ecec";
+            string mark = signedIn ? "#378066" : "#b0505f";
+            string symbol = signedIn ? "<path d=\"M9 16.5l4.5 4.5L23 11.5\"/>" : "<path d=\"M11 11l10 10M21 11L11 21\"/>";
+            string title = signedIn ? "구글 계정 연결이 거의 끝났어요" : "구글 로그인이 취소되었어요";
+            string text = signedIn
+                ? "ScheduleWidget이 계정 확인을 마무리하고 있어요.<br>이 탭은 닫아도 되고, 결과는 앱에서 바로 확인할 수 있어요."
+                : "아무것도 연결되지 않았어요.<br>다시 연결하려면 ScheduleWidget의 <b>설정 → 연동 → 구글</b>에서 로그인해 주세요.";
+            string hint = signedIn
+                ? "설정창이 닫혔다면 <b>설정 → 연동 → 구글</b>을 다시 열어 연결 상태를 확인해 주세요."
+                : "이 탭은 닫아도 됩니다.";
+            return "<!doctype html><html lang=ko><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">" +
+                "<title>ScheduleWidget · " + (signedIn ? "로그인 완료" : "로그인 취소") + "</title><style>" +
+                "*{box-sizing:border-box}html,body{height:100%;margin:0}" +
+                "body{display:grid;place-items:center;padding:24px;background:#f7f6fb;color:#252133;" +
+                "font-family:\"Segoe UI\",\"Malgun Gothic\",\"Apple SD Gothic Neo\",sans-serif;word-break:keep-all}" +
+                ".card{width:min(440px,100%);background:#fff;border:1px solid #e5e2ee;border-radius:22px;padding:40px 36px 30px;" +
+                "text-align:center;box-shadow:0 24px 60px -30px #47415c40}" +
+                ".brand{display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:700;color:#4d43c6;letter-spacing:-.3px}" +
+                ".status{width:64px;height:64px;margin:30px auto 22px;border-radius:50%;display:grid;place-items:center;background:" + badge + "}" +
+                ".status svg{width:32px;height:32px;fill:none;stroke:" + mark + ";stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}" +
+                "h1{margin:0 0 12px;font-size:22px;line-height:1.35;letter-spacing:-.04em}" +
+                "p{margin:0;color:#666174;font-size:14px;line-height:1.8}b{color:#252133;font-weight:650}" +
+                ".hint{margin-top:26px;padding-top:18px;border-top:1px solid #e5e2ee;font-size:12px}" +
+                "@media(prefers-color-scheme:dark){body{background:#17151f;color:#eeecf5}.card{background:#211e2c;border-color:#34304a;box-shadow:none}" +
+                ".brand{color:#a79ff5}p{color:#aaa4b8}b{color:#eeecf5}.hint{border-color:#34304a}}" +
+                "</style></head><body><main class=card>" +
+                "<div class=brand><svg width=22 height=22 viewBox=\"0 0 64 64\" aria-hidden=true><rect width=64 height=64 rx=19 fill=\"#6459df\"/>" +
+                "<g fill=none stroke=\"#fff\" stroke-width=3.5 stroke-linecap=round stroke-linejoin=round><rect x=16 y=19 width=32 height=31 rx=5/>" +
+                "<path d=\"M16 29h32M24 14v10m16-10v10m-16 16 5 5 11-11\"/></g></svg>ScheduleWidget</div>" +
+                "<div class=status><svg viewBox=\"0 0 32 32\" aria-hidden=true>" + symbol + "</svg></div>" +
+                "<h1>" + title + "</h1><p>" + text + "</p><p class=hint>" + hint + "</p>" +
+                "</main></body></html>";
         }
 
         // The first line of an HTTP request, read up to its '\n' within the limit and the wait; null otherwise.

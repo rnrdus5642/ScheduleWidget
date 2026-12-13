@@ -97,6 +97,7 @@
     <Compile Include="Services\StartupService.cs" />
     <Compile Include="Services\SliderInteraction.cs" />
     <Compile Include="Services\ChromelessWindow.cs" />
+    <Compile Include="Services\AppDialog.cs" />
     <Compile Include="Services\AuxiliaryWindowPlacement.cs" />
     <Compile Include="Services\AuxiliaryWindowDismissal.cs" />
     <Compile Include="Services\AuxTheme.cs" />
@@ -163,6 +164,7 @@
     <Compile Include="MiniWindow.MonitorPlacement.cs"><DependentUpon>MiniWindow.xaml</DependentUpon></Compile>
     <Compile Include="MiniWindow.Appearance.cs"><DependentUpon>MiniWindow.xaml</DependentUpon></Compile>
     <Compile Include="MiniWindow.ScheduleEditing.cs"><DependentUpon>MiniWindow.xaml</DependentUpon></Compile>
+    <Compile Include="MiniWindow.DayPopup.cs"><DependentUpon>MiniWindow.xaml</DependentUpon></Compile>
     <Compile Include="MiniWindow.Warnings.cs"><DependentUpon>MiniWindow.xaml</DependentUpon></Compile>
     <Compile Include="MiniWindow.WeekAnimation.cs"><DependentUpon>MiniWindow.xaml</DependentUpon></Compile>
     <Compile Include="MiniWindow.MusicBar.cs"><DependentUpon>MiniWindow.xaml</DependentUpon></Compile>

@@ -13,13 +13,8 @@ using System.Windows.Threading;
 
 namespace ScheduleWidget
 {
-    // ---- › 호버 미리보기: hovering the next-page arrow shows a small speech bubble summing up the schedules after the
-    // page on show (from the day after its last day), grouped by date. It opens after a short delay (a mouse just passing
-    // over the arrow shows nothing), stays while the mouse is on the arrow or on the bubble, and closes when it leaves both,
-    // on a click (the page turns; the bubble comes back with the new page's summary if the mouse stays), during a page
-    // flip / rush, when the window hides, moves or is deactivated, and on Esc. It is a Popup (never in the taskbar or
-    // Alt+Tab, never takes the focus or the mouse: StaysOpen) declared next to the other bubbles, so the window's theme
-    // brushes (Aux* / Mini*) reach it.
+    // Both arrows preview incomplete schedules outside the displayed range. The shared bubble opens after
+    // a short hover, stays while the pointer/focus is inside it, and navigates to a selected schedule's date.
     public partial class MiniWindow
     {
         internal static int UpcomingOpenDelayMs = 250;   // hover this long before the bubble opens
@@ -29,6 +24,8 @@ namespace ScheduleWidget
         internal const int UpcomingExpandedDays = int.MaxValue;  // "+N개 더" clicked: every later one
         private const double UpcomingExpandedMaxHeight = 420; // the expanded list scrolls past this
         private bool upcomingExpanded;
+        private bool upcomingPrevious;
+        private Button UpcomingArrow => upcomingPrevious ? PreviousWeek : NextWeek;
         private ScrollViewer upcomingScroll;
 
         private DispatcherTimer upcomingOpenTimer, upcomingCloseTimer;
@@ -68,6 +65,7 @@ namespace ScheduleWidget
         public sealed class UpcomingSummary
         {
             public DateTime From { get; set; }
+            public bool IsPrevious { get; set; }
             public List<UpcomingDay> Days { get; set; } = new List<UpcomingDay>();
             public int More { get; set; }         // future schedules not listed ("+N개 더")
             public bool IsEmpty => Days.Count == 0 && More == 0;
@@ -110,20 +108,30 @@ namespace ScheduleWidget
         /// </summary>
         internal static UpcomingSummary BuildUpcomingSummary(IEnumerable<ScheduleItem> schedules, DateTime from, DateTime today,
             int maxItems = UpcomingMaxItems, int maxDays = UpcomingMaxDays)
+            => BuildSchedulePreviewSummary(schedules, from, today, false, maxItems, maxDays);
+
+        internal static UpcomingSummary BuildPreviousSummary(IEnumerable<ScheduleItem> schedules, DateTime through, DateTime today,
+            int maxItems = UpcomingMaxItems, int maxDays = UpcomingMaxDays)
+            => BuildSchedulePreviewSummary(schedules, through, today, true, maxItems, maxDays);
+
+        private static UpcomingSummary BuildSchedulePreviewSummary(IEnumerable<ScheduleItem> schedules, DateTime from, DateTime today,
+            bool previous, int maxItems, int maxDays)
         {
             from = from.Date;
-            var summary = new UpcomingSummary { From = from };
+            var summary = new UpcomingSummary { From = from, IsPrevious = previous };
             var all = (schedules ?? Enumerable.Empty<ScheduleItem>()).Where(s => s != null)
                 .Select(s => new { Item = s, Start = s.StartDate ?? UpcomingParse(s.Period) })
                 .Where(x => x.Start.HasValue).ToList();
-            var future = all.Where(x => !x.Item.IsCompleted && x.Start.Value >= from)
-                .OrderBy(x => x.Start.Value).ThenBy(x => x.Item.Time ?? "99:99", StringComparer.Ordinal).ToList();
+            var pending = all.Where(x => !x.Item.IsCompleted && (previous ? x.Start.Value <= from : x.Start.Value >= from));
+            var ordered = previous ? pending.OrderByDescending(x => x.Start.Value) : pending.OrderBy(x => x.Start.Value);
+            var future = ordered.ThenBy(x => string.IsNullOrWhiteSpace(x.Item.Time) ? "99:99" : x.Item.Time, StringComparer.Ordinal).ToList();
             if (future.Count == 0) return summary;
             int days = Math.Max(1, maxDays);
-            int daysUntilMaxDate = (DateTime.MaxValue.Date - from).Days;
-            bool reachesMaxDate = days > daysUntilMaxDate;
-            DateTime until = reachesMaxDate ? DateTime.MaxValue.Date : from.AddDays(days);
-            var listed = future.Where(x => reachesMaxDate || x.Start.Value < until).Take(maxItems).ToList();
+            int availableDays = previous ? (from - DateTime.MinValue.Date).Days : (DateTime.MaxValue.Date - from).Days;
+            bool reachesLimit = days > availableDays;
+            DateTime until = reachesLimit ? (previous ? DateTime.MinValue.Date : DateTime.MaxValue.Date) : from.AddDays(previous ? -days : days);
+            maxItems = Math.Max(1, maxItems);
+            var listed = future.Where(x => reachesLimit || (previous ? x.Start.Value > until : x.Start.Value < until)).Take(maxItems).ToList();
             if (listed.Count == 0) listed = future.Where(x => x.Start.Value == future[0].Start.Value).Take(maxItems).ToList();
             summary.More = future.Count - listed.Count;
             // Block colors as the calendar gives them: per day, the first blocks shown first (see Refresh / BlockColors).
@@ -168,7 +176,7 @@ namespace ScheduleWidget
         // ---- Hooking up (called once from the constructor) ----
         private void InitUpcomingPreview()
         {
-            if (upcomingHooked || companion || NextWeek == null || UpcomingPopup == null) return;
+            if (upcomingHooked || companion || PreviousWeek == null || NextWeek == null || UpcomingPopup == null) return;
             upcomingHooked = true;
             UpcomingPopup.CustomPopupPlacementCallback = PlaceUpcomingPopup;
             upcomingOpenTimer = new DispatcherTimer(DispatcherPriority.Input, Dispatcher) { Interval = TimeSpan.FromMilliseconds(UpcomingOpenDelayMs) };
@@ -176,21 +184,27 @@ namespace ScheduleWidget
             upcomingCloseTimer = new DispatcherTimer(DispatcherPriority.Input, Dispatcher) { Interval = TimeSpan.FromMilliseconds(UpcomingCloseGraceMs) };
             upcomingCloseTimer.Tick += (s, e) => { upcomingCloseTimer.Stop(); if (!UpcomingHovered) CloseUpcomingPreview(); };
 
-            NextWeek.MouseEnter += (s, e) => { upcomingCloseTimer.Stop(); ArmUpcomingPreview(); };
-            NextWeek.MouseLeave += (s, e) => LeaveUpcomingPreview();
-            // Tab onto ›: the summary shows too; leaving the arrow by keyboard closes it.
-            NextWeek.GotKeyboardFocus += (s, e) => { if (InputManager.Current.MostRecentInputDevice is KeyboardDevice) { upcomingKeyboard = true; ArmUpcomingPreview(); } };
-            NextWeek.LostKeyboardFocus += (s, e) => { upcomingKeyboard = false; if (!UpcomingHovered) CloseUpcomingPreview(); };
-            // A press turns the page: the bubble goes, and comes back with the next page's summary while the mouse stays
-            // (after the flip has landed: see TryOpenUpcomingPreview).
-            NextWeek.PreviewMouseLeftButtonDown += (s, e) => { CloseUpcomingPreview(); upcomingOpenTimer.Stop(); };
-            NextWeek.Click += (s, e) => { CloseUpcomingPreview(); if (UpcomingHovered) ArmUpcomingPreview(); };
+            void HookArrow(Button arrow, bool previous)
+            {
+                arrow.MouseEnter += (s, e) => { SelectUpcomingDirection(previous); upcomingCloseTimer.Stop(); ArmUpcomingPreview(); };
+                arrow.MouseLeave += (s, e) => { if (upcomingPrevious == previous) LeaveUpcomingPreview(); };
+                arrow.GotKeyboardFocus += (s, e) =>
+                {
+                    if (!(InputManager.Current.MostRecentInputDevice is KeyboardDevice)) return;
+                    SelectUpcomingDirection(previous); upcomingKeyboard = true; ArmUpcomingPreview();
+                };
+                arrow.LostKeyboardFocus += (s, e) => { upcomingKeyboard = false; LeaveUpcomingPreview(); };
+                arrow.PreviewMouseLeftButtonDown += (s, e) => { SelectUpcomingDirection(previous); CloseUpcomingPreview(); };
+                arrow.Click += (s, e) => { SelectUpcomingDirection(previous); CloseUpcomingPreview(); if (UpcomingHovered) ArmUpcomingPreview(); };
+            }
+            HookArrow(PreviousWeek, true);
+            HookArrow(NextWeek, false);
             // Any other press in the window, the window hidden / moved / switched away from, closed: the bubble goes.
             // (A press inside the bubble — "+N개 더" — reaches this window too: the popup is in its tree. It stays.)
             PreviewMouseDown += (s, e) =>
             {
                 upcomingKeyboard = false;
-                if (UpcomingPreviewOpen && !NextWeek.IsMouseOver && !IsWithinUpcomingBubble(e.OriginalSource as DependencyObject)) CloseUpcomingPreview();
+                if (UpcomingPreviewOpen && !UpcomingArrow.IsMouseOver && !IsWithinUpcomingBubble(e.OriginalSource as DependencyObject)) CloseUpcomingPreview();
             };
             IsVisibleChanged += (s, e) => { if (!(bool)e.NewValue) CloseUpcomingPreview(); };
             LocationChanged += (s, e) => CloseUpcomingPreview();
@@ -200,12 +214,21 @@ namespace ScheduleWidget
             var text = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
             EventHandler pageChanged = (s, e) => { if (UpcomingPreviewOpen) { CloseUpcomingPreview(); if (UpcomingHovered) ArmUpcomingPreview(); } };
             text.AddValueChanged(WeekLabel, pageChanged);
-            Closed += (s, e) => text.RemoveValueChanged(WeekLabel, pageChanged); // the descriptor holds its handlers strongly
+            text.AddValueChanged(MonthLabel, pageChanged);
+            Closed += (s, e) => { text.RemoveValueChanged(WeekLabel, pageChanged); text.RemoveValueChanged(MonthLabel, pageChanged); };
         }
 
         private bool UpcomingHovered =>
-            NextWeek != null && ((upcomingArrowHoverOverride ?? NextWeek.IsMouseOver) || upcomingKeyboard && NextWeek.IsKeyboardFocused) ||
-            UpcomingPreviewOpen && upcomingBubble != null && (upcomingBubbleHoverOverride ?? (upcomingBubble.IsMouseOver || CursorOverUpcomingBubble()));
+            UpcomingArrow != null && ((upcomingArrowHoverOverride ?? UpcomingArrow.IsMouseOver) || upcomingKeyboard && UpcomingArrow.IsKeyboardFocused) ||
+            UpcomingPreviewOpen && upcomingBubble != null && (upcomingBubbleHoverOverride ?? (upcomingBubble.IsMouseOver || upcomingBubble.IsKeyboardFocusWithin || CursorOverUpcomingBubble()));
+
+        private void SelectUpcomingDirection(bool previous)
+        {
+            if (upcomingPrevious == previous) return;
+            CloseUpcomingPreview();
+            upcomingKeyboard = false;
+            upcomingPrevious = previous;
+        }
 
         // Checks only: stand in for the mouse being on the arrow / on the bubble (the checks never move the user's mouse).
         internal bool? upcomingArrowHoverOverride = null, upcomingBubbleHoverOverride = null;
@@ -239,10 +262,10 @@ namespace ScheduleWidget
 
         private void TryOpenUpcomingPreview()
         {
-            if (closed || companion || IsMonthViewOpen || !IsVisible || !NextWeek.IsVisible || !NextWeek.IsEnabled) return;
+            if (closed || companion || !IsVisible || !UpcomingArrow.IsVisible || !UpcomingArrow.IsEnabled) return;
             if (!UpcomingHovered) return;
             // Mid-flip, mid-rush, the arrow held down or the band being dragged: try again once that is over.
-            if (WeekFlipRunning || Rushing || NextWeek.IsPressed || Mouse.Captured != null && Mouse.Captured != NextWeek || RecentlyDragged)
+            if (WeekFlipRunning || Rushing || UpcomingArrow.IsPressed || Mouse.Captured != null && Mouse.Captured != UpcomingArrow || RecentlyDragged)
             { ArmUpcomingPreview(); return; }
             ShowUpcomingPreview();
         }
@@ -250,20 +273,55 @@ namespace ScheduleWidget
         /// <summary>Fills the bubble with the summary for the page on show and opens it at the arrow.</summary>
         internal void ShowUpcomingPreview()
         {
-            if (UpcomingPopup == null || NextWeek == null) return;
+            if (UpcomingPopup == null || UpcomingArrow == null) return;
             EnsureUpcomingBubble();
-            UpcomingPreviewSummary = upcomingExpanded
-                ? BuildUpcomingSummary(data.Schedules, weekStart.AddDays(DayCount), DateTime.Today, int.MaxValue, UpcomingExpandedDays)
-                : BuildUpcomingSummary(data.Schedules, weekStart.AddDays(DayCount), DateTime.Today);
-            FillUpcomingBubble(UpcomingPreviewSummary);
-            // Expanded, the list scrolls inside the bubble instead of growing past the screen.
-            upcomingScroll.MaxHeight = upcomingExpanded ? UpcomingExpandedMaxHeight : double.PositiveInfinity;
-            upcomingScroll.VerticalScrollBarVisibility = upcomingExpanded ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            FillCurrentUpcomingPreview();
             UpcomingPopup.IsOpen = false;
-            UpcomingPopup.PlacementTarget = NextWeek;
+            UpcomingPopup.PlacementTarget = UpcomingArrow;
             PlanUpcomingPlacement();
             RemeasurePopup(UpcomingPopup);
             UpcomingPopup.IsOpen = true;
+        }
+
+        internal UpcomingSummary CurrentUpcomingSummary(bool expanded = false)
+        {
+            DateTime first = IsMonthViewOpen ? displayedMonth : weekStart.Date;
+            int pageDays = IsMonthViewOpen ? DateTime.DaysInMonth(first.Year, first.Month) : DayCount;
+            int available = (DateTime.MaxValue.Date - first).Days;
+            if (upcomingPrevious && first == DateTime.MinValue.Date || !upcomingPrevious && pageDays > available)
+                return new UpcomingSummary { From = upcomingPrevious ? first : DateTime.MaxValue.Date, IsPrevious = upcomingPrevious };
+            DateTime boundary = upcomingPrevious ? first.AddDays(-1) : first.AddDays(pageDays);
+            return BuildSchedulePreviewSummary(data.Schedules, boundary, DateTime.Today, upcomingPrevious,
+                expanded ? int.MaxValue : UpcomingMaxItems, expanded ? UpcomingExpandedDays : UpcomingMaxDays);
+        }
+
+        private void FillCurrentUpcomingPreview()
+        {
+            UpcomingPreviewSummary = CurrentUpcomingSummary(upcomingExpanded);
+            FillUpcomingBubble(UpcomingPreviewSummary);
+            upcomingScroll.MaxHeight = UpcomingExpandedMaxHeight;
+            upcomingScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            AutomationProperties.SetName(upcomingBubble, upcomingPrevious ? "이전 미완료 일정 미리보기" : "다음 미완료 일정 미리보기");
+        }
+
+        private void RefreshUpcomingPreview()
+        {
+            if (!UpcomingPreviewOpen) return;
+            double scroll = upcomingScroll.VerticalOffset;
+            FillCurrentUpcomingPreview();
+            upcomingScroll.ScrollToVerticalOffset(scroll);
+            PlanUpcomingPlacement();
+            UpcomingPopup.HorizontalOffset = UpcomingPopup.HorizontalOffset == 0 ? 0.01 : 0;
+        }
+
+        private void NavigateUpcomingSchedule(ScheduleItem selected)
+        {
+            upcomingKeyboard = false;
+            CloseUpcomingPreview();
+            var current = selected == null ? null : data.Schedules.FirstOrDefault(s => s.Id == selected.Id);
+            DateTime? date = current?.StartDate ?? UpcomingParse(current?.Period);
+            if (current == null || current.IsCompleted || !date.HasValue) return;
+            ShowRangeFrom(date.Value);
         }
 
         // ---- The bubble ----
@@ -300,6 +358,7 @@ namespace ScheduleWidget
             upcomingBubble.Children.Add(upcomingTailDown);
             upcomingBubble.MouseEnter += (s, e) => upcomingCloseTimer?.Stop();
             upcomingBubble.MouseLeave += (s, e) => { if (UpcomingPreviewOpen) { upcomingCloseTimer.Stop(); upcomingCloseTimer.Start(); } };
+            upcomingBubble.LostKeyboardFocus += (s, e) => LeaveUpcomingPreview();
             UpcomingPopup.Child = upcomingBubble;
         }
 
@@ -314,15 +373,15 @@ namespace ScheduleWidget
         {
             upcomingList.Children.Clear();
             var title = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 2) };
-            var since = UpcomingText(summary.From.ToString("M.d", CultureInfo.InvariantCulture) + "부터", 10.5, "AuxMutedBrush", FontWeights.Normal);
+            var since = UpcomingText(summary.From.ToString("M.d", CultureInfo.InvariantCulture) + (summary.IsPrevious ? "까지" : "부터"), 10.5, "AuxMutedBrush", FontWeights.Normal);
             DockPanel.SetDock(since, Dock.Right);
             since.VerticalAlignment = VerticalAlignment.Center;
             title.Children.Add(since);
-            title.Children.Add(UpcomingText("다음 일정", 12.5, "AuxInkBrush", FontWeights.SemiBold));
+            title.Children.Add(UpcomingText(summary.IsPrevious ? "이전 일정" : "다음 일정", 12.5, "AuxInkBrush", FontWeights.SemiBold));
             upcomingList.Children.Add(title);
             if (summary.IsEmpty)
             {
-                var empty = UpcomingText("앞으로 예정된 일정이 없습니다", 11.5, "AuxMutedBrush", FontWeights.Normal);
+                var empty = UpcomingText(summary.IsPrevious ? "이전 미완료 일정이 없습니다" : "이후 미완료 일정이 없습니다", 11.5, "AuxMutedBrush", FontWeights.Normal);
                 empty.Margin = new Thickness(0, 8, 0, 2);
                 upcomingList.Children.Add(empty);
                 return;
@@ -365,8 +424,14 @@ namespace ScheduleWidget
                     if (line.Range != null) text.Children.Add(UpcomingText(line.Range, 10, "AuxMutedBrush", FontWeights.Normal));
                     Grid.SetColumn(text, 2);
                     row.Children.Add(text);
-                    AutomationProperties.SetName(row, (line.Time.Length > 0 ? line.Time + " " : "") + line.Title + (line.Range != null ? ", " + line.Range : ""));
-                    upcomingList.Children.Add(row);
+                    var button = new Button
+                    {
+                        Content = row, Tag = line.Item, Style = (Style)FindResource("SchedulePreviewButton"),
+                        ToolTip = line.Title + "\n" + day.Date.ToString("yyyy년 M월 d일", UpcomingKorean) + "로 이동"
+                    };
+                    AutomationProperties.SetName(button, day.Header + " " + (line.Time.Length > 0 ? line.Time + " " : "") + line.Title + ", 해당 날짜로 이동");
+                    button.Click += (s, e) => { e.Handled = true; NavigateUpcomingSchedule(line.Item); };
+                    upcomingList.Children.Add(button);
                 }
             }
             if (summary.More > 0)
@@ -393,13 +458,7 @@ namespace ScheduleWidget
             upcomingCloseTimer?.Stop();
             // In place: closing and reopening the popup (as ShowUpcomingPreview does) read as the mouse leaving the bubble,
             // and the preview went away right after the click.
-            UpcomingPreviewSummary = BuildUpcomingSummary(data.Schedules, weekStart.AddDays(DayCount), DateTime.Today, int.MaxValue, UpcomingExpandedDays);
-            FillUpcomingBubble(UpcomingPreviewSummary);
-            upcomingScroll.MaxHeight = UpcomingExpandedMaxHeight;
-            upcomingScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            PlanUpcomingPlacement();
-            // A changed offset makes the open popup place itself again (now taller: maybe above the arrow instead).
-            UpcomingPopup.HorizontalOffset = UpcomingPopup.HorizontalOffset == 0 ? 0.01 : 0;
+            RefreshUpcomingPreview();
         }
 
         private bool IsWithinUpcomingBubble(DependencyObject node)
@@ -423,22 +482,26 @@ namespace ScheduleWidget
         // so the tail can be put in place; the popup's own callback then only hands over the spot.
         private void PlanUpcomingPlacement()
         {
-            upcomingOffset = new Point(0, NextWeek.ActualHeight);
-            var source = PresentationSource.FromVisual(NextWeek);
-            if (source == null || NextWeek.ActualWidth <= 0) return;
+            var arrow = UpcomingArrow;
+            upcomingOffset = new Point(0, arrow.ActualHeight);
+            var source = PresentationSource.FromVisual(arrow);
+            if (source == null || arrow.ActualWidth <= 0) return;
+            Point topLeft = arrow.PointToScreen(new Point(0, 0));
+            Point bottomRight = arrow.PointToScreen(new Point(arrow.ActualWidth, arrow.ActualHeight));
+            double scale = Math.Max(0.25, (bottomRight.X - topLeft.X) / arrow.ActualWidth);
+            double center = (topLeft.X + bottomRight.X) / 2;
+            Rect screen = upcomingWorkAreaOverride ?? UpcomingWorkArea(new Point(center, (topLeft.Y + bottomRight.Y) / 2));
+            upcomingScroll.MaxHeight = Math.Max(1, Math.Min(UpcomingExpandedMaxHeight, screen.Height / scale - 48));
+            upcomingBubble.MaxWidth = Math.Max(1, screen.Width / scale - 8);
             upcomingBubble.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Size size = upcomingBubble.DesiredSize;
-            Point topLeft = NextWeek.PointToScreen(new Point(0, 0));
-            Point bottomRight = NextWeek.PointToScreen(new Point(NextWeek.ActualWidth, NextWeek.ActualHeight));
-            double scale = Math.Max(0.25, (bottomRight.X - topLeft.X) / NextWeek.ActualWidth);
-            double width = size.Width * scale, height = size.Height * scale, center = (topLeft.X + bottomRight.X) / 2;
-            Rect screen = upcomingWorkAreaOverride ?? UpcomingWorkArea(new Point(center, (topLeft.Y + bottomRight.Y) / 2));
+            double width = size.Width * scale, height = size.Height * scale;
             const double edge = 4;
             double top = bottomRight.Y - 2 * scale;      // the tail's tip just under the arrow
             bool above = top + height > screen.Bottom - edge && topLeft.Y - height + 2 * scale >= screen.Top + edge;
             if (above) top = topLeft.Y - height + 2 * scale;
             else top = Math.Max(screen.Top + edge, Math.Min(top, screen.Bottom - edge - height));
-            double left = center - width + 22 * scale;   // the arrow sits at the band's right end: the bubble opens to the left
+            double left = upcomingPrevious ? center - 22 * scale : center - width + 22 * scale;
             left = Math.Max(screen.Left + edge, Math.Min(left, screen.Right - edge - width));
             double tailX = (center - left) / scale - 9;
             tailX = Math.Max(10, Math.Min(size.Width - 28, tailX));
@@ -459,7 +522,7 @@ namespace ScheduleWidget
         // The callback's units are the target's size units (device pixels or DIPs, whichever WPF hands over): scale the spot alike.
         private CustomPopupPlacement[] PlaceUpcomingPopup(Size popupSize, Size targetSize, Point offset)
         {
-            double k = NextWeek.ActualWidth > 0 && targetSize.Width > 0 ? targetSize.Width / NextWeek.ActualWidth : 1;
+            double k = UpcomingArrow.ActualWidth > 0 && targetSize.Width > 0 ? targetSize.Width / UpcomingArrow.ActualWidth : 1;
             return new[] { new CustomPopupPlacement(new Point(upcomingOffset.X * k, upcomingOffset.Y * k), PopupPrimaryAxis.None) };
         }
     }

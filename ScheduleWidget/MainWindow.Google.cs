@@ -368,7 +368,7 @@ namespace ScheduleWidget
             {
                 bool cancelled = signIn.IsCancellationRequested || ex is OperationCanceledException || closingApp;
                 if (!cancelled && IsLoaded)
-                    MessageBox.Show(Window.GetWindow(GoogleSignInButton) ?? this, "구글 로그인에 실패했습니다.\n" + ex.Message,
+                    AppDialog.Show(Window.GetWindow(GoogleSignInButton) ?? this, "구글 로그인에 실패했습니다.\n" + ex.Message,
                         "구글 연동", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally
@@ -384,7 +384,7 @@ namespace ScheduleWidget
         private bool PickGoogleClientFile()
         {
             Window owner = Window.GetWindow(GoogleSignInButton) ?? this;
-            var answer = MessageBox.Show(owner,
+            var answer = AppDialog.Show(owner,
                 "구글은 로그인 창을 여는 앱마다 'OAuth 클라이언트' 등록을 요구하는데, 이 앱에는 아직 없습니다.\n" +
                 "Google Cloud Console에서 한 번만 만들면(데스크톱 앱, 무료) 그 뒤로는 로그인 버튼만 누르면 됩니다.\n\n" +
                 "예: 받아 둔 클라이언트 JSON 파일 선택 후 바로 로그인\n아니요: 만드는 페이지 열기 (방법은 README '구글 캘린더 연동 준비')",
@@ -401,19 +401,19 @@ namespace ScheduleWidget
             try
             {
                 if (GoogleCalendarService.SaveClient(dialog.FileName)) return true;
-                MessageBox.Show(owner, "구글 OAuth 클라이언트 파일이 아닙니다. Cloud Console에서 '데스크톱 앱' 클라이언트의 JSON을 받아 주세요.",
+                AppDialog.Show(owner, "구글 OAuth 클라이언트 파일이 아닙니다. Cloud Console에서 '데스크톱 앱' 클라이언트의 JSON을 받아 주세요.",
                     "구글 로그인", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
             {
-                MessageBox.Show(owner, "파일을 저장하지 못했습니다.\n" + ex.Message, "구글 로그인", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppDialog.Show(owner, "파일을 저장하지 못했습니다.\n" + ex.Message, "구글 로그인", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             return false;
         }
 
         private async Task SignOutOfGoogle()
         {
-            var answer = MessageBox.Show(Window.GetWindow(GoogleSignInButton) ?? this,
+            var answer = AppDialog.Show(Window.GetWindow(GoogleSignInButton) ?? this,
                 "구글에서 로그아웃할까요?\n앱·구글 캘린더·드라이브의 일정과 캐릭터는 그대로 남습니다.", "구글 연동",
                 MessageBoxButton.OKCancel, MessageBoxImage.Question);
             if (answer != MessageBoxResult.OK) return;

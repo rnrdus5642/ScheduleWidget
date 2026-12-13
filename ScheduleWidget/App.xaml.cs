@@ -77,7 +77,7 @@ namespace ScheduleWidget
             if (!createdNew || !HoldLegacyName())
             {
                 // 이미 실행 중인 경우 경고창을 띄우고 즉시 종료합니다.
-                MessageBox.Show("프로그램이 이미 실행 중입니다.", "알림", MessageBoxButton.OK, MessageBoxImage.Warning);
+                AppDialog.Show("프로그램이 이미 실행 중입니다.", "알림", MessageBoxButton.OK, MessageBoxImage.Warning);
 
                 Application.Current.Shutdown();
                 return;
