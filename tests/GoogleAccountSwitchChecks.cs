@@ -103,6 +103,7 @@ namespace ScheduleWidget.Checks
             Run("Another account's calendar replaces synced schedules and keeps unsent ones", GoogleAccountTakeover);
             Run("Same account, legacy link and first link keep every schedule", GoogleAccountKept);
             Run("The last sync before the link ends sends what waits", GoogleFinalSync);
+            Run("A schedule already here links to its Google event and old copies leave", GoogleSameScheduleLinks);
         }
 
         private static void GoogleColorRoundTrip()
@@ -172,6 +173,61 @@ namespace ScheduleWidget.Checks
                 WithoutUiContext(() => MemoryCalendar(handler).SyncAsync(settings, schedules));
                 Require(schedules.Count == 1 && schedules[0].Title == "작년 일정", "The first sync did not bring the past year.");
                 Require(handler.Lists == 2, "Reading a year back took more than two list requests: " + handler.Lists);
+            }
+        }
+
+        private static void GoogleSameScheduleLinks()
+        {
+            DateTime today = DateTime.Today, day = today.AddDays(-60);
+            JObject Done(string id, string title)
+            {
+                var e = MemoryCalendarHandler.AllDay(id, title, day);
+                e["extendedProperties"]["private"]["scheduleWidgetCompleted"] = "1";
+                return e;
+            }
+            ScheduleItem Kept(string title) => new ScheduleItem { Title = title, Period = day.ToString("yyyy-MM-dd"), IsCompleted = true, Color = title == "색 있는 과제" ? "#123456" : null };
+
+            // Plan: an old completed schedule kept here meets the same event on the new calendar's first read.
+            var here = Kept("기말 과제");
+            var other = Kept("다른 일정");
+            var plan = GoogleCalendarSync.Plan(new[] { here, other }, new[] { GoogleCalendarService.ParseEvent(Done("e1", "기말 과제")) }, new string[0], today, fillPast: true);
+            Require(plan.Link.Count == 1 && plan.Link[0].Key == here && plan.AddLocal.Count == 0, "A schedule already here was added again.");
+            Require(plan.Insert.Count == 0 && plan.DropCopy.Count == 0, "Old completed schedules were sent or dropped: " + plan.Insert.Count + "/" + plan.DropCopy.Count);
+
+            // An unlinked copy of a linked schedule that never goes up leaves; one that differs, or one still to send, stays.
+            var linked = SyncedItem("기말 과제", day, "e1");
+            linked.IsCompleted = true;
+            linked.GoogleSyncedHash = GoogleCalendarSync.Hash(linked);
+            var copy = Kept("기말 과제");
+            var differs = Kept("기말 과제");
+            differs.Time = "09:00";
+            var recent = new ScheduleItem { Title = "기말 과제", Period = today.ToString("yyyy-MM-dd") };
+            var recentLinked = SyncedItem("기말 과제", today, "e2");
+            plan = GoogleCalendarSync.Plan(new[] { linked, copy, differs, recent, recentLinked }, new GoogleEvent[0], new[] { "e1", "e2" }, today);
+            Require(plan.DropCopy.Count == 1 && plan.DropCopy[0] == copy, "The old copy was not the only one taken out.");
+            Require(plan.Insert.Count == 1 && plan.Insert[0] == recent, "A schedule still to send was not sent.");
+
+            // The whole sync: no duplicates, the color kept here goes up once, the copy leaves.
+            using (var handler = new MemoryCalendarHandler())
+            {
+                handler.Events["e1"] = Done("e1", "기말 과제");
+                handler.Events["e3"] = Done("e3", "색 있는 과제");
+                var colored = Kept("색 있는 과제");
+                var schedules = new List<ScheduleItem> { Kept("기말 과제"), colored, Kept("남는 일정") };
+                var settings = new GoogleCalendarSettings { Enabled = true, OwnershipVersion = 1 };
+                WithoutUiContext(() => MemoryCalendar(handler).SyncAsync(settings, schedules));
+                Require(schedules.Count == 3 && schedules.Count(s => s.Title == "기말 과제") == 1, "The first read made a duplicate: " + schedules.Count);
+                Require(schedules.Single(s => s.Title == "기말 과제").GoogleEventId == "e1" && colored.GoogleEventId == "e3", "The schedules were not linked.");
+                Require(colored.Color == "#123456" && handler.Inserts == 0, "The local color was lost or something was sent twice.");
+                Require(schedules.Single(s => s.Title == "남는 일정").GoogleEventId == null, "An old schedule not on Google was changed.");
+                settings.ReadStartedUtc = null;
+                WithoutUiContext(() => MemoryCalendar(handler).SyncAsync(settings, schedules));
+                Require(handler.Patches == 1 && (string)handler.Events["e3"]["extendedProperties"]["private"]["scheduleWidgetColor"] == "#123456",
+                    "The color kept here did not go up.");
+
+                schedules.Add(Kept("기말 과제"));
+                WithoutUiContext(() => MemoryCalendar(handler).SyncAsync(settings, schedules));
+                Require(schedules.Count(s => s.Title == "기말 과제") == 1 && handler.Inserts == 0, "An old copy stayed or was sent.");
             }
         }
 

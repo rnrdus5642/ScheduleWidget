@@ -170,6 +170,11 @@ namespace ScheduleWidget
         public List<ScheduleItem> Prune { get; } = new List<ScheduleItem>();            // untouched repeating dates beyond 8 weeks (come back later)
         public HashSet<ScheduleItem> NewId { get; } = new HashSet<ScheduleItem>();      // a copy sharing another schedule's event gets its own
         public Dictionary<ScheduleItem, GoogleEvent> Remote { get; } = new Dictionary<ScheduleItem, GoogleEvent>(); // each linked schedule's event, when read
+        // New on Google and already here, not linked (the same title, date, time and 완료 — e.g. an old completed schedule
+        // kept on this PC while another account's calendar that has it takes over): linked to it instead of added twice.
+        public List<KeyValuePair<ScheduleItem, GoogleEvent>> Link { get; } = new List<KeyValuePair<ScheduleItem, GoogleEvent>>();
+        // Never sent (old completed or refused) and the same as a linked schedule here: an extra copy, taken out.
+        public List<ScheduleItem> DropCopy { get; } = new List<ScheduleItem>();
     }
 
     /// <summary>What one calendar sync did: the app saves and redraws only when something changed.</summary>
@@ -334,6 +339,26 @@ namespace ScheduleWidget
             var remoteById = new Dictionary<string, GoogleEvent>();
             foreach (var e in remote) if (!string.IsNullOrEmpty(e.Id)) remoteById[e.Id] = e;
             DateTime oldest = today.Date.AddDays(-30), recurringEnd = RecurringEnd(today);
+            // Unlinked schedules by what they show: a new Google event equal to one links to it (once) instead of making a copy.
+            var unlinked = new Dictionary<string, Queue<ScheduleItem>>(StringComparer.Ordinal);
+            foreach (var item in local)
+                if (string.IsNullOrEmpty(item.GoogleEventId) && HasDate(item.Period))
+                {
+                    string key = Hash(item);
+                    if (!unlinked.TryGetValue(key, out var same)) unlinked[key] = same = new Queue<ScheduleItem>();
+                    same.Enqueue(item);
+                }
+            var matched = new HashSet<ScheduleItem>();
+            void Add(GoogleEvent e)
+            {
+                if (unlinked.TryGetValue(Hash(e), out var same) && same.Count > 0)
+                {
+                    var item = same.Dequeue();
+                    matched.Add(item);
+                    plan.Link.Add(new KeyValuePair<ScheduleItem, GoogleEvent>(item, e));
+                }
+                else plan.AddLocal.Add(e);
+            }
 
             foreach (string id in synced)
             {
@@ -355,16 +380,21 @@ namespace ScheduleWidget
                     else if (item.GoogleEndMinutes != e.EndMinutes) plan.UpdateLength.Add(pair);
                 }
                 else if (hidden != null && hidden.ContainsKey(e.Id)) continue; // taken out of the widget: stays out
-                else if (e.Recurring) { if (TryDate(e.Period, out DateTime date) && date >= today.Date && date <= recurringEnd) plan.AddLocal.Add(e); }
-                else if (fillPast || !(TryDate(e.LastPeriod, out DateTime last) && last < oldest)) plan.AddLocal.Add(e);
+                else if (e.Recurring) { if (TryDate(e.Period, out DateTime date) && date >= today.Date && date <= recurringEnd) Add(e); }
+                else if (fillPast || !(TryDate(e.LastPeriod, out DateTime last) && last < oldest)) Add(e);
             }
+
+            // What a linked schedule shows (and its color), for spotting an unlinked copy that never goes up.
+            var linkedShown = new HashSet<string>(local.Where(s => !string.IsNullOrEmpty(s.GoogleEventId)).Select(s => Hash(s) + "\u001f" + ColorOf(s)), StringComparer.Ordinal);
 
             foreach (var item in local)
             {
                 if (string.IsNullOrEmpty(item.GoogleEventId))
                 {
+                    if (matched.Contains(item)) continue; // linked to its Google event above
                     // (A 여러 날 one counts as old from its last day.)
                     if (TryDate(item.Period, out DateTime date) && !(item.IsCompleted && (item.EndDate ?? date) < oldest) && !IsRefused(item)) plan.Insert.Add(item);
+                    else if (linkedShown.Contains(Hash(item) + "\u001f" + ColorOf(item))) plan.DropCopy.Add(item);
                     continue;
                 }
                 if (localById[item.GoogleEventId] != item)
@@ -925,6 +955,31 @@ namespace ScheduleWidget
                         pair.Key.GoogleEndMinutes = pair.Value.EndMinutes; // lengthened or shortened on Google: a later move keeps the new length
                         result.DataChanged = true;
                     }
+                    // Already here without a link (the same schedule): linked to its event rather than added again. A schedule
+                    // edited meanwhile keeps the edit (it goes up next sync); its own color stays when the event has none.
+                    foreach (var pair in plan.Link)
+                    {
+                        var item = pair.Key;
+                        var e = pair.Value;
+                        if (!schedules.Contains(item) || !string.IsNullOrEmpty(item.GoogleEventId) || ours.Contains(e.Id)) continue;
+                        item.GoogleEventId = e.Id;
+                        item.GoogleRefusedHash = null;
+                        string color = GoogleCalendarSync.ColorOf(item);
+                        if (GoogleCalendarSync.Hash(item) == GoogleCalendarSync.Hash(e))
+                        {
+                            result.ListChanged |= ApplyRemote(item, e);
+                            if (color != null && e.Color == null) item.Color = color;
+                        }
+                        else
+                        {
+                            item.GoogleEndMinutes = e.EndMinutes;
+                            item.GoogleSyncedHash = GoogleCalendarSync.Hash(e);
+                            item.GoogleSyncedColor = e.Color;
+                            item.GoogleSyncedPeriod = e.Period;
+                        }
+                        synced.Add(e.Id);
+                        result.DataChanged = true;
+                    }
                     // Inserts above may have adopted an event whose POST response was lost. It was already
                     // included in the pre-request AddLocal plan, so keep it out if linked or still pending here.
                     var linkedIds = new HashSet<string>(StringComparer.Ordinal);
@@ -939,6 +994,12 @@ namespace ScheduleWidget
                         ApplyRemote(item, e);
                         schedules.Add(item);
                         synced.Add(e.Id);
+                        result.DataChanged = result.ListChanged = true;
+                    }
+                    // An extra copy of a linked schedule that never goes up (still unlinked and unchanged): out of the list.
+                    foreach (var item in plan.DropCopy)
+                    {
+                        if (!string.IsNullOrEmpty(item.GoogleEventId) || !schedules.Remove(item)) continue;
                         result.DataChanged = result.ListChanged = true;
                     }
                     // Last, once every request went through (a sync cut short must not leave them looking "deleted here"): a
