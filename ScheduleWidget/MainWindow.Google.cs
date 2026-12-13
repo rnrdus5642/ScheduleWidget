@@ -26,6 +26,10 @@ namespace ScheduleWidget
         private DateTime googleRetryAt;   // (UTC) no automatic sync before this after failures
         private readonly Random googleTiming = new Random(Guid.NewGuid().GetHashCode());
         private int googlePetsVersion = -1; // CharacterCatalog.Version the last Drive sync accounted for
+        private bool googleFinishing;          // the last sync before the calendar link ends is running
+        private bool googleCalendarTurningOff; // 구글 캘린더 연동 switched off, its last sync still running
+        private string googleCalendarNotice;   // schedules moved to the signed-in account's calendar (shown for a while)
+        private DateTime googleCalendarNoticeUntil;
 
         private GoogleCalendarSettings GoogleSettings => appData?.GoogleCalendar;
         private bool GoogleConnected => !string.IsNullOrEmpty(GoogleSettings?.ProtectedRefreshToken);
@@ -104,6 +108,7 @@ namespace ScheduleWidget
                     hash = hash * 1000003 + (s.EndPeriod?.GetHashCode() ?? 0);
                     hash = hash * 1000003 + (s.Time?.GetHashCode() ?? 0);
                     hash = hash * 1000003 + (s.IsCompleted ? 1 : 2);
+                    hash = hash * 1000003 + (GoogleCalendarSync.ColorOf(s)?.GetHashCode() ?? 0); // the color goes to Google too
                 }
                 return hash;
             }
@@ -128,16 +133,19 @@ namespace ScheduleWidget
             googleSoonTimer.Start();
         }
 
-        private async void RunGoogleSync()
+        private void RunGoogleSync() => _ = RunGoogleSyncAsync();
+
+        // Never throws (it also runs unawaited). true: this sync ran and went through.
+        private async Task<bool> RunGoogleSyncAsync()
         {
-            if (closingApp || !GoogleActive) return;
+            if (closingApp || !GoogleActive) return false;
             if (GoogleSyncRetryPolicy.QuotaDeadline(GoogleSettings) > DateTime.UtcNow)
-            { RequestGoogleSync(now: true); return; }
-            if (googleSyncing) { googleSyncAgain = true; return; }
+            { RequestGoogleSync(now: true); return false; }
+            if (googleSyncing) { googleSyncAgain = true; return false; }
             googleSoonTimer?.Stop();
             googleSyncing = true;
             int generation = googleWorkGeneration;
-            bool failed = false, more = false;
+            bool failed = false, more = false, ran = false;
             bool rateLimited = false, dailyLimit = false;
             TimeSpan? googleWait = null;
             try
@@ -147,12 +155,13 @@ namespace ScheduleWidget
                 {
                     try
                     {
+                        FollowCalendarAccount();
                         // What the list looks like with this sync's own changes (a new event's id, Google's answer): a save
                         // while it runs (a window move) is compared with that, so only a real edit starts another sync.
                         Action ownChanges = () => googleLastSignature = ScheduleSignature();
                         ownChanges();
                         GoogleSyncResult result = await googleCalendar.SyncAsync(GoogleSettings, appData.Schedules, ownChanges);
-                        if (closingApp || generation != googleWorkGeneration) return;
+                        if (closingApp || generation != googleWorkGeneration) return false;
                         googleLastError = null;
                         more = result.More;
                         // Saved and redrawn only when something changed (a sync every 5 minutes mostly finds nothing new).
@@ -168,6 +177,7 @@ namespace ScheduleWidget
                     finally { if (!closingApp && generation == googleWorkGeneration) googleLastSignature = ScheduleSignature(); }
                 }
                 if (GooglePetsOn) await SyncPetsWithDrive();
+                ran = true;
             }
             catch (OperationCanceledException) { } // Disabled, signed out, or closing: no error or retry penalty.
             catch (Exception ex) when (!SystemMediaService.IsFatal(ex) && (closingApp || generation != googleWorkGeneration)) { }
@@ -212,6 +222,109 @@ namespace ScheduleWidget
                     else if (GooglePetsOn && CharacterCatalog.Version != googlePetsVersion) RequestGoogleSync(now: false); // a character changed meanwhile
                 }
             }
+            return ran && !failed && !closingApp && generation == googleWorkGeneration;
+        }
+
+        private static bool KnownAccount(string account) => !string.IsNullOrWhiteSpace(account) && account != "구글 계정";
+
+        // The calendar the schedules mirror follows the signed-in account (checked by every calendar sync). Same account: as
+        // before. Another account: the schedules already on the old account's calendar leave this PC (a backup is kept) and the
+        // new calendar is read in; the ones never sent up, or edited since, stay and go up to the new account — said in 설정
+        // and the tray. A first link sends this PC's schedules up the same way.
+        private void FollowCalendarAccount()
+        {
+            var settings = GoogleSettings;
+            if (!KnownAccount(settings.Account)) return; // an account that could not be read is never taken for another one
+            string owner = settings.CalendarAccount ?? (KnownAccount(settings.LinkedAccount) ? settings.LinkedAccount : null);
+            if (string.Equals(owner, settings.Account, StringComparison.OrdinalIgnoreCase))
+            {
+                if (settings.CalendarAccount == null) { settings.CalendarAccount = settings.Account; SaveGoogleSyncResult(); }
+                return;
+            }
+            bool switching = KnownAccount(owner);
+            int moving = switching ? TakeCalendarFromAccount() : appData.Schedules.Count(s => GoogleCalendarSync.Pending(s, DateTime.Today));
+            settings.CalendarAccount = settings.Account;
+            SaveGoogleSyncResult();
+            if (switching) RefreshScheduleList();
+            if (moving == 0) return;
+            googleCalendarNotice = (switching ? "구글에 아직 올라가지 않은 일정 " + moving + "개를 " : "이 PC의 일정 " + moving + "개를 ") +
+                settings.Account + " 캘린더로 옮깁니다.";
+            googleCalendarNoticeUntil = DateTime.UtcNow.AddMinutes(10);
+            trayService.Notify("구글 캘린더", googleCalendarNotice);
+        }
+
+        // Another account's calendar takes over: what is already on the old one goes (it stays there); the rest is unlinked so
+        // it goes up to the new one. Returns how many will go up.
+        private int TakeCalendarFromAccount()
+        {
+            BackupBeforeAccountSwitch();
+            appData.Schedules.RemoveAll(GoogleCalendarSync.OnCalendar);
+            foreach (var item in appData.Schedules)
+            {
+                item.GoogleEventId = null;
+                item.GoogleSyncedHash = null;
+                item.GoogleSyncedColor = null;
+                item.GoogleSyncedPeriod = null;
+                item.GoogleEndMinutes = null;
+                item.GoogleRefusedHash = null;
+            }
+            var settings = GoogleSettings;
+            settings.SyncedEventIds.Clear();
+            settings.OwnedEventIds?.Clear();
+            settings.HiddenEvents?.Clear();
+            settings.OwnershipVersion = 1; // nothing linked by an older version is left to sort out
+            settings.ReadStartedUtc = null; // the new calendar is read in full, its past year too
+            return appData.Schedules.Count(s => GoogleCalendarSync.Pending(s, DateTime.Today));
+        }
+
+        private void BackupBeforeAccountSwitch()
+        {
+            if (!(dataStore is DataManager store) || !System.IO.File.Exists(store.DataFilePath)) return;
+            try
+            {
+                string name = "schedules.before-account-switch-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + ".bak";
+                System.IO.File.Copy(store.DataFilePath, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(store.DataFilePath), name), true);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException) { ErrorLog.Write("google-account-backup", ex); }
+        }
+
+        // Before the calendar link ends (로그아웃, the switch turned off): one last sync, so what was written here reaches Google.
+        // Batches of new schedules go on while there are more, within about 45 seconds. Returns how many still wait to go up
+        // (offline, quota, a failure): they stay here and go up with the next calendar link.
+        private async Task<int> FinishGoogleCalendarAsync()
+        {
+            if (!GoogleCalendarOn) return 0;
+            googleFinishing = true;
+            UpdateGoogleUi();
+            try
+            {
+                Task deadline = Task.Delay(TimeSpan.FromSeconds(45));
+                for (int round = 0; round < 10 && !closingApp && !deadline.IsCompleted; round++)
+                {
+                    if (!appData.Schedules.Any(s => GoogleCalendarSync.Pending(s, DateTime.Today))) break;
+                    if (GoogleSyncRetryPolicy.QuotaDeadline(GoogleSettings) > DateTime.UtcNow) break;
+                    while (googleSyncing && !deadline.IsCompleted) await Task.WhenAny(Task.Delay(200), deadline);
+                    if (deadline.IsCompleted || !GoogleCalendarOn) break;
+                    Task<bool> run = RunGoogleSyncAsync();
+                    if (await Task.WhenAny(run, deadline) != run || !run.Result) break;
+                }
+            }
+            finally
+            {
+                googleFinishing = false;
+                if (!closingApp) UpdateGoogleUi();
+            }
+            return appData.Schedules.Count(s => GoogleCalendarSync.Pending(s, DateTime.Today));
+        }
+
+        // A notice, not a dialog: shown in 설정 (under the account or the calendar switch) and in the tray.
+        private void WarnNotSent(int left)
+        {
+            if (left <= 0 || closingApp) return;
+            googleCalendarNotice = "구글 캘린더에 아직 올라가지 않은 일정 " + left + "개는 이 PC에 남아 있고, 다음에 연동하는 계정으로 올라갑니다.";
+            googleCalendarNoticeUntil = DateTime.UtcNow.AddMinutes(10);
+            trayService.Notify("구글 캘린더", googleCalendarNotice);
+            UpdateGoogleUi();
         }
 
         private void NoteGoogleSyncResult(bool failed, TimeSpan? googleWait, bool rateLimited, bool dailyLimit)
@@ -283,6 +396,7 @@ namespace ScheduleWidget
             if (GoogleCalendarSwitch == null || appData == null) return;
             var settings = GoogleSettings;
             string account = settings.Account ?? "구글 계정";
+            if (googleCalendarNotice != null && DateTime.UtcNow > googleCalendarNoticeUntil) googleCalendarNotice = null;
 
             // 구글 로그인 / 로그인 취소 / 로그아웃
             if (googleSignIn != null)
@@ -297,7 +411,7 @@ namespace ScheduleWidget
             }
             else
             {
-                GoogleAccountText.Text = googleLastError ?? "로그인 후 사용할 연동을 선택하세요.";
+                GoogleAccountText.Text = googleLastError ?? googleCalendarNotice ?? "로그인 후 사용할 연동을 선택하세요.";
                 GoogleSignInButton.Content = "Google 계정으로 로그인";
             }
             // Unified settings detach this card until the connections page is opened. Resolve from the permanent
@@ -306,8 +420,9 @@ namespace ScheduleWidget
             if (InlineSettingsPanel.TryFindResource(signInStyle) is Style style) GoogleSignInButton.Style = style;
 
             // The switches: OFF and locked until signed in.
-            GoogleCalendarSwitch.IsEnabled = GooglePetsSwitch.IsEnabled = GoogleConnected;
-            GoogleCalendarSwitch.IsChecked = GoogleCalendarOn;
+            GoogleCalendarSwitch.IsEnabled = GooglePetsSwitch.IsEnabled = GoogleConnected && !googleFinishing;
+            GoogleSignInButton.IsEnabled = !googleFinishing;
+            GoogleCalendarSwitch.IsChecked = GoogleCalendarOn && !googleCalendarTurningOff;
             GooglePetsSwitch.IsChecked = GooglePetsOn;
 
             GoogleSyncNowButton.Visibility = GoogleActive ? Visibility.Visible : Visibility.Collapsed;
@@ -315,16 +430,17 @@ namespace ScheduleWidget
             bool quotaWaiting = quotaDeadline > DateTime.UtcNow;
             string quotaMessage = quotaWaiting ? "구글 요청 한도로 동기화를 기다립니다. " +
                 quotaDeadline.ToLocalTime().ToString("M/d HH:mm") + " 이후 자동으로 다시 시도합니다. 일정 편집은 계속할 수 있습니다." : null;
-            GoogleSyncNowButton.IsEnabled = !googleSyncing && !quotaWaiting;
+            GoogleSyncNowButton.IsEnabled = !googleSyncing && !quotaWaiting && !googleFinishing;
+            string syncingText = googleFinishing ? "연동을 끊기 전에 마지막으로 동기화하는 중…" : "동기화 중…";
             GoogleSyncNowButton.Content = quotaWaiting ? "재시도 대기" : "지금 동기화";
             GoogleSyncNowButton.ToolTip = quotaMessage;
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(GoogleSyncNowButton, true);
             int refused = appData.Schedules.Count(GoogleCalendarSync.IsRefused); // sent again once edited here
             GoogleCalendarStatus.Text = !GoogleConnected ? "구글 로그인 후 켤 수 있습니다."
-                : !settings.Enabled ? "꺼짐"
-                : googleSyncing ? "동기화 중…"
+                : !settings.Enabled ? googleCalendarNotice ?? "꺼짐"
+                : googleSyncing || googleFinishing ? (googleCalendarNotice != null ? googleCalendarNotice + " " + syncingText : syncingText)
                 : quotaWaiting ? quotaMessage
-                : googleLastError ?? ("연동됨" + (settings.LastSync.HasValue ? " · 마지막 동기화 " + settings.LastSync.Value.ToString("M/d HH:mm") : "") +
+                : googleLastError ?? googleCalendarNotice ?? ("연동됨" + (settings.LastSync.HasValue ? " · 마지막 동기화 " + settings.LastSync.Value.ToString("M/d HH:mm") : "") +
                     (refused > 0 ? " · 구글이 받지 않은 일정 " + refused + "개 (고치면 다시 보냅니다)" : ""));
             GooglePetsStatus.Text = !GoogleConnected ? "구글 로그인 후 켤 수 있습니다."
                 : !settings.PetsEnabled ? "꺼짐"
@@ -350,13 +466,14 @@ namespace ScheduleWidget
                 await googleCalendar.SignInAsync(settings, signIn.Token);
                 signIn.Token.ThrowIfCancellationRequested();
                 if (closingApp) return;
-                // Another Google account: its calendar starts from this PC's schedules. An account that could not be read (or
-                // the "구글 계정" placeholder an older version saved then) is never taken for another one.
-                bool Known(string account) => !string.IsNullOrWhiteSpace(account) && account != "구글 계정";
-                if (Known(settings.LinkedAccount) && Known(settings.Account) &&
+                // Another Google account: the characters' Drive state starts afresh now; the schedules follow the new account's
+                // calendar at its first calendar sync (FollowCalendarAccount). An account that could not be read (or the "구글
+                // 계정" placeholder an older version saved then) is never taken for another one.
+                if (settings.CalendarAccount == null && KnownAccount(settings.LinkedAccount)) settings.CalendarAccount = settings.LinkedAccount;
+                if (KnownAccount(settings.LinkedAccount) && KnownAccount(settings.Account) &&
                     !string.Equals(settings.LinkedAccount, settings.Account, StringComparison.OrdinalIgnoreCase))
-                    UnlinkSchedules();
-                if (Known(settings.Account)) settings.LinkedAccount = settings.Account;
+                    UnlinkPets();
+                if (KnownAccount(settings.Account)) settings.LinkedAccount = settings.Account;
                 googleSignIn = null;
                 googleFailures = 0;
                 googleRetryAt = DateTime.MinValue;
@@ -416,15 +533,28 @@ namespace ScheduleWidget
             var answer = AppDialog.Show(Window.GetWindow(GoogleSignInButton) ?? this,
                 "구글에서 로그아웃할까요?\n앱·구글 캘린더·드라이브의 일정과 캐릭터는 그대로 남습니다.", "구글 연동",
                 MessageBoxButton.OKCancel, MessageBoxImage.Question);
-            if (answer != MessageBoxResult.OK) return;
+            if (answer != MessageBoxResult.OK || googleFinishing) return;
+            int left = await FinishGoogleCalendarAsync();
+            if (closingApp || !GoogleConnected) return;
             await CompleteGoogleSignOutAsync();
+            WarnNotSent(left);
         }
 
-        private void GoogleCalendarSwitch_Click(object sender, RoutedEventArgs e)
+        private async void GoogleCalendarSwitch_Click(object sender, RoutedEventArgs e)
         {
             if (GoogleSettings == null) return;
-            if (!GoogleConnected) { UpdateGoogleUi(); return; }
-            GoogleSettings.Enabled = GoogleCalendarSwitch.IsChecked == true;
+            if (!GoogleConnected || googleFinishing) { UpdateGoogleUi(); return; }
+            bool on = GoogleCalendarSwitch.IsChecked == true;
+            int left = 0;
+            if (!on && GoogleSettings.Enabled)
+            {
+                googleCalendarTurningOff = true;
+                try { left = await FinishGoogleCalendarAsync(); }
+                finally { googleCalendarTurningOff = false; }
+                if (closingApp) return;
+                // Turned off even when the last sync found the sign-in gone (then nothing is left to cancel).
+            }
+            GoogleSettings.Enabled = on;
             if (!GoogleSettings.Enabled) CancelGoogleWork();
             googleLastError = null;
             googleRetryAt = DateTime.MinValue; // turned on: try at once
@@ -432,6 +562,7 @@ namespace ScheduleWidget
             UpdateGoogleTimers();
             if (GoogleSettings.Enabled) RequestGoogleSync(now: true);
             UpdateGoogleUi();
+            WarnNotSent(left);
         }
 
         private void GooglePetsSwitch_Click(object sender, RoutedEventArgs e)
@@ -455,21 +586,9 @@ namespace ScheduleWidget
             RequestGoogleSync(now: true);
         }
 
-        private void UnlinkSchedules()
+        // Another account signed in: its Drive folder starts afresh (the schedules follow at the next calendar sync).
+        private void UnlinkPets()
         {
-            foreach (var item in appData.Schedules)
-            {
-                item.GoogleEventId = null;
-                item.GoogleSyncedHash = null;
-                item.GoogleSyncedPeriod = null;
-                item.GoogleEndMinutes = null;
-                item.GoogleRefusedHash = null;
-            }
-            GoogleSettings.SyncedEventIds.Clear();
-            GoogleSettings.OwnedEventIds?.Clear();
-            GoogleSettings.HiddenEvents?.Clear();
-            GoogleSettings.OwnershipVersion = 1; // nothing linked by an older version is left to sort out
-            GoogleSettings.ReadStartedUtc = null; // the other account's calendar is read in full
             GoogleSettings.SyncedPetIds.Clear();
             GoogleSettings.FailedPetFiles?.Clear();
             GoogleSettings.PetDeletionsSorted = true; // no synced characters left to sort out either

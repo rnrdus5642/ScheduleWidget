@@ -152,6 +152,8 @@ namespace ScheduleWidget
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string GoogleEventId { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string GoogleSyncedHash { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string GoogleSyncedPeriod { get; set; }
+        // The widget color kept with the event at the last sync (null: none): a color changed on either side goes across.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string GoogleSyncedColor { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public int? GoogleEndMinutes { get; set; }
         // What the schedule looked like when Google last refused it (a 400 / 403 for that one event): not sent again until
         // it is edited here, so one odd event never stops the others from syncing.

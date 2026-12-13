@@ -144,10 +144,15 @@ namespace ScheduleWidget.Checks
             });
             Run("AUDIT 연동/구글 로그인 전 스위치 잠금", () => { Call(main, "UpdateGoogleUi"); Require(!Control<Control>(main, "GoogleCalendarSwitch").IsEnabled && !Control<Control>(main, "GooglePetsSwitch").IsEnabled, "Signed-out sync switches enabled."); });
             Run("AUDIT 연동/구글 캘린더 및 드라이브 스위치 저장 (오프라인)", () => {
-                data.GoogleCalendar.ProtectedRefreshToken = "offline-audit-token";
+                data.GoogleCalendar.ProtectedRefreshToken = SecretStore.Protect("offline-audit-token"); // a real saved sign-in: offline keeps it
+                SetField(main, "googleCalendar", new GoogleCalendarService(new System.Net.Http.HttpClient(new OfflineGoogleHandler()))); // never the real Google
                 foreach (string channel in new[] { "GoogleCalendar", "GooglePets" }) foreach (bool on in new[] { true, false }) {
                     Control<System.Windows.Controls.Primitives.ToggleButton>(main, channel + "Switch").IsChecked = on; Call(main, channel + "Switch_Click", main, ClickArgs());
-                    Require((channel == "GoogleCalendar" ? data.GoogleCalendar.Enabled : data.GoogleCalendar.PetsEnabled) == on, "Google switch not saved."); }
+                    // Turning the calendar off runs one last sync first: wait for it (offline here, so it ends at once).
+                    Func<bool> saved = () => (channel == "GoogleCalendar" ? data.GoogleCalendar.Enabled : data.GoogleCalendar.PetsEnabled) == on;
+                    for (DateTime until = DateTime.UtcNow.AddSeconds(5); !saved() && DateTime.UtcNow < until; System.Threading.Thread.Sleep(5))
+                        System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    Require(saved(), "Google switch not saved: " + channel + " " + on + "."); }
                 data.GoogleCalendar.ProtectedRefreshToken = null; Call(main, "UpdateGoogleUi");
             });
             Run("AUDIT 앱 정보/현재 버전 및 업데이트 비활성 상태", () => { Call(main, "LoadUpdateUi"); Require(Control<TextBlock>(main, "UpdateCurrentVersionText").Text.Contains(UpdateInfo.CurrentVersionText) && !Control<Button>(main, "UpdateButton").IsEnabled, "Version or no-release state invalid."); });

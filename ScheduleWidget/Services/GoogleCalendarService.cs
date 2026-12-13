@@ -23,8 +23,13 @@ namespace ScheduleWidget
         public bool Enabled { get; set; }
         public string ProtectedRefreshToken { get; set; }
         public string Account { get; set; }
-        // The account the schedules' GoogleEventIds belong to (kept after 로그아웃; another account starts fresh).
+        // The account the imported characters' Drive state belongs to (kept after 로그아웃; another account starts fresh).
         public string LinkedAccount { get; set; }
+        // The account whose calendar the schedules mirror (their GoogleEventIds). When a sync finds another account signed in,
+        // the schedules already on the old account's calendar leave this PC and the new account's calendar is read instead;
+        // only the ones never sent up (or edited since) move to the new account. Null in data from older versions: then
+        // LinkedAccount (which they kept in step) stands for it.
+        public string CalendarAccount { get; set; }
         // When the last sync ended (this PC's clock): only what 설정 shows.
         public DateTime? LastSync { get; set; }
         // (UTC) When the last sync that went through started reading Google's list: the next one reads only what changed on
@@ -140,6 +145,8 @@ namespace ScheduleWidget
         // The last day it is on (for how long a hidden event is remembered).
         public string LastPeriod => EndPeriod ?? Period;
         public bool Completed { get; set; }
+        // The widget color kept in the event's private properties (null: none).
+        public string Color { get; set; }
         // One date of a repeating event (only those from today through 8 weeks ahead are brought here).
         public bool Recurring { get; set; }
         // Made by this app (private property scheduleWidget=1). LegacyApp: written by an older version (완료 property only) —
@@ -192,9 +199,11 @@ namespace ScheduleWidget
 
     public static class GoogleCalendarSync
     {
-        // Google events read each sync: from 30 days ago through two years ahead; the dates of a repeating event only from
-        // today through 8 weeks ahead (a daily meeting would otherwise become hundreds of schedules).
-        public static DateTime WindowStart(DateTime today) => today.Date.AddDays(-30);
+        // Google events read each sync: one-off events from a year ago through two years ahead (one list request whatever the
+        // range, so another account's calendar brought here still fills the past months); the dates of a repeating event
+        // from 30 days ago through 8 weeks ahead only (a daily meeting would otherwise become hundreds of schedules).
+        public static DateTime WindowStart(DateTime today) => today.Date.AddYears(-1);
+        public static DateTime RecentStart(DateTime today) => today.Date.AddDays(-30);
         public static DateTime WindowEnd(DateTime today) => today.Date.AddYears(2);
         public static DateTime RecurringEnd(DateTime today) => today.Date.AddDays(56);
 
@@ -214,6 +223,32 @@ namespace ScheduleWidget
 
         public static string Hash(ScheduleItem item) => Hash(item.Title, item.Period, item.Time, item.IsCompleted, EndOf(item));
         public static string Hash(GoogleEvent e) => Hash(e.Title, e.Period, e.Time, e.Completed, e.EndPeriod);
+
+        /// <summary>The widget color as kept on Google ("#RRGGBB" upper case), or null for none.</summary>
+        public static string ColorOf(ScheduleItem item) => item != null && item.HasCustomColor ? item.Color.ToUpperInvariant() : null;
+        public static string NormalizeColor(string value) => FeatureRules.IsColor(value) ? value.ToUpperInvariant() : null;
+
+        /// <summary>Edited here since the last sync (what Google shows, or the widget color kept with the event).</summary>
+        public static bool Changed(ScheduleItem item) => Hash(item) != item.GoogleSyncedHash || ColorOf(item) != item.GoogleSyncedColor;
+
+        /// <summary>
+        /// Waits to go up to Google: never sent (and not left out by the rules below — an old completed one, one Google
+        /// refused), sent without an answer yet, or edited since the last sync. What a last sync before 로그아웃 tries to send,
+        /// and what moves to another account's calendar instead of leaving this PC with the old one.
+        /// </summary>
+        public static bool Pending(ScheduleItem item, DateTime today)
+        {
+            if (item == null || !TryDate(item.Period, out DateTime date) || IsRefused(item)) return false;
+            if (string.IsNullOrEmpty(item.GoogleEventId)) return !(item.IsCompleted && (item.EndDate ?? date) < RecentStart(today));
+            return item.GoogleSyncedHash == null || Changed(item);
+        }
+
+        /// <summary>
+        /// On the linked account's calendar exactly as it is here (sent and answered, not edited since): the copy there is
+        /// complete, so this PC may let it go when another account's calendar takes over. Everything else stays here.
+        /// </summary>
+        public static bool OnCalendar(ScheduleItem item) =>
+            item != null && !string.IsNullOrEmpty(item.GoogleEventId) && item.GoogleSyncedHash != null && !Changed(item);
 
         /// <summary>A schedule's range end as Google gets it ("yyyy-MM-dd"), or null for one day.</summary>
         public static string EndOf(ScheduleItem item) => item.EndDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -284,8 +319,11 @@ namespace ScheduleWidget
         /// the schedule here as it is. Old completed schedules (over 30 days) are not uploaded, and a schedule Google refused
         /// is not sent again until it is edited.
         /// </summary>
+        /// <param name="fillPast">Bring here the one-off events dated before the last 30 days too (the first read of a
+        /// calendar: a first link, or another account's calendar taking over). Later syncs only bring the recent ones, so an
+        /// old event taken out of the widget long ago (no longer remembered as hidden) never comes back.</param>
         public static GoogleSyncPlan Plan(IList<ScheduleItem> local, IList<GoogleEvent> remote, ICollection<string> syncedIds, DateTime today,
-            ICollection<string> ownedIds = null, IDictionary<string, string> hidden = null)
+            ICollection<string> ownedIds = null, IDictionary<string, string> hidden = null, bool fillPast = false)
         {
             var plan = new GoogleSyncPlan();
             var synced = new HashSet<string>(syncedIds ?? new string[0]);
@@ -312,12 +350,13 @@ namespace ScheduleWidget
                 {
                     plan.Remote[item] = e;
                     var pair = new KeyValuePair<ScheduleItem, GoogleEvent>(item, e);
-                    if (Hash(item) != item.GoogleSyncedHash) { if (!IsRefused(item)) plan.Patch.Add(item); }
-                    else if (Hash(e) != item.GoogleSyncedHash) plan.UpdateLocal.Add(pair);
+                    if (Changed(item)) { if (!IsRefused(item)) plan.Patch.Add(item); }
+                    else if (Hash(e) != item.GoogleSyncedHash || e.Color != item.GoogleSyncedColor) plan.UpdateLocal.Add(pair);
                     else if (item.GoogleEndMinutes != e.EndMinutes) plan.UpdateLength.Add(pair);
                 }
                 else if (hidden != null && hidden.ContainsKey(e.Id)) continue; // taken out of the widget: stays out
-                else if (!e.Recurring || (TryDate(e.Period, out DateTime date) && date >= today.Date && date <= recurringEnd)) plan.AddLocal.Add(e);
+                else if (e.Recurring) { if (TryDate(e.Period, out DateTime date) && date >= today.Date && date <= recurringEnd) plan.AddLocal.Add(e); }
+                else if (fillPast || !(TryDate(e.LastPeriod, out DateTime last) && last < oldest)) plan.AddLocal.Add(e);
             }
 
             foreach (var item in local)
@@ -341,7 +380,7 @@ namespace ScheduleWidget
                     // Sent before but the answer never came: sent again under the same id (Google's 409 then links it).
                     if (HasDate(item.Period) && !IsRefused(item)) plan.Insert.Add(item);
                 }
-                else if (Hash(item) != item.GoogleSyncedHash) { if (!IsRefused(item)) plan.Patch.Add(item); }
+                else if (Changed(item)) { if (!IsRefused(item)) plan.Patch.Add(item); }
                 else if (IsRecurringInstanceId(item.GoogleEventId, out _) && TryDate(item.Period, out DateTime when) && when > recurringEnd && !item.HasCustomColor)
                     plan.Prune.Add(item); // a repeating date read by an older version for up to two years ahead: back within 8 weeks
             }
@@ -364,6 +403,7 @@ namespace ScheduleWidget
         private const string EventsUrl = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
         private const string CompletedKey = "scheduleWidgetCompleted";
         private const string AppKey = "scheduleWidget"; // "1" on the events this app makes (see GoogleCalendarSettings.OwnedEventIds)
+        private const string ColorKey = "scheduleWidgetColor"; // the widget color ("#RRGGBB"); only this app reads it
         private static readonly HttpClient SharedClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         // Character files (up to 30 MB) go up and down on their own client: a slow link gets minutes, not 30 seconds.
         private static readonly HttpClient TransferClient = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
@@ -724,7 +764,9 @@ namespace ScheduleWidget
                     var owned = new HashSet<string>(settings.OwnedEventIds ?? new List<string>());
                     GoogleCalendarSync.UpdateOwnership(owned, remote, GoogleCalendarSync.MadeHereIds(schedules), legacy: full && settings.OwnershipVersion < 1);
                     var hidden = new Dictionary<string, string>(settings.HiddenEvents ?? new Dictionary<string, string>());
-                    var plan = GoogleCalendarSync.Plan(schedules, remote, settings.SyncedEventIds, today, owned, hidden);
+                    // Nothing linked yet (a first link, or another account's calendar just took over): its past year comes here too.
+                    bool fillPast = full && (settings.SyncedEventIds == null || settings.SyncedEventIds.Count == 0);
+                    var plan = GoogleCalendarSync.Plan(schedules, remote, settings.SyncedEventIds, today, owned, hidden, fillPast);
                     var synced = new HashSet<string>(settings.SyncedEventIds ?? new List<string>());
                     // Ids of this PC's schedules while this sync runs: one the user deletes before it ends must stay "synced", so the
                     // next sync handles the delete (dropping it here brought the deleted schedule back from Google).
@@ -787,7 +829,7 @@ namespace ScheduleWidget
                     foreach (var item in plan.Patch)
                     {
                         if (!schedules.Contains(item)) continue; // deleted meanwhile: the next sync takes care of it
-                        string hash = GoogleCalendarSync.Hash(item);
+                        string hash = GoogleCalendarSync.Hash(item), color = GoogleCalendarSync.ColorOf(item);
                         if (plan.Remote.TryGetValue(item, out GoogleEvent there) && item.GoogleEndMinutes != there.EndMinutes)
                         {
                             item.GoogleEndMinutes = there.EndMinutes; // its length on Google now: a move keeps it
@@ -797,7 +839,7 @@ namespace ScheduleWidget
                         try
                         {
                             JObject body = PatchBody(item, owned.Contains(item.GoogleEventId));
-                            if (body.Count == 0) { MarkSynced(item, hash); result.DataChanged = true; continue; }
+                            if (body.Count == 0) { MarkSynced(item, hash, color); result.DataChanged = true; continue; }
                             ownChanges?.Invoke();
                             answer = await SendAsync(new HttpMethod("PATCH"), EventUrl(item.GoogleEventId), body, allowMissing: true);
                             operations.Check();
@@ -810,7 +852,7 @@ namespace ScheduleWidget
                             insert.Add(item);
                             continue;
                         }
-                        Accept(item, answer, hash, result);
+                        Accept(item, answer, hash, color, result);
                     }
 
                     int sent = 0;
@@ -825,7 +867,7 @@ namespace ScheduleWidget
                             operations.Check();
                             if (!schedules.Contains(item)) continue;
                         }
-                        string hash = GoogleCalendarSync.Hash(item);
+                        string hash = GoogleCalendarSync.Hash(item), color = GoogleCalendarSync.ColorOf(item);
                         string old = item.GoogleEventId;
                         string id = fresh.Contains(item) ? GoogleCalendarSync.NewEventId() : old ?? GoogleCalendarSync.EventIdFor(item);
                         if (old != null && old != id && !schedules.Any(s => s != item && s.GoogleEventId == old)) Drop(old);
@@ -863,22 +905,23 @@ namespace ScheduleWidget
                             item.GoogleRefusedHash = null;
                             item.GoogleEndMinutes = made.EndMinutes;
                             item.GoogleSyncedHash = GoogleCalendarSync.Hash(made);
+                            item.GoogleSyncedColor = made.Color;
                             item.GoogleSyncedPeriod = made.Period;
                         }
-                        else Accept(item, answer, hash, result);
+                        else Accept(item, answer, hash, color, result);
                     }
 
                     foreach (var pair in plan.UpdateLocal)
                     {
                         // Edited here while the requests above were out: this PC wins — keep the edit (it goes up next sync).
-                        if (GoogleCalendarSync.Hash(pair.Key) != pair.Key.GoogleSyncedHash) { synced.Add(pair.Value.Id); continue; }
+                        if (GoogleCalendarSync.Changed(pair.Key)) { synced.Add(pair.Value.Id); continue; }
                         result.ListChanged |= ApplyRemote(pair.Key, pair.Value);
                         result.DataChanged = true;
                         synced.Add(pair.Value.Id);
                     }
                     foreach (var pair in plan.UpdateLength)
                     {
-                        if (GoogleCalendarSync.Hash(pair.Key) != pair.Key.GoogleSyncedHash || pair.Key.GoogleEndMinutes == pair.Value.EndMinutes) continue;
+                        if (GoogleCalendarSync.Changed(pair.Key) || pair.Key.GoogleEndMinutes == pair.Value.EndMinutes) continue;
                         pair.Key.GoogleEndMinutes = pair.Value.EndMinutes; // lengthened or shortened on Google: a later move keeps the new length
                         result.DataChanged = true;
                     }
@@ -902,7 +945,7 @@ namespace ScheduleWidget
                     // repeating date an older version read up to two years ahead leaves the list and comes back 8 weeks before.
                     foreach (var item in plan.Prune)
                     {
-                        if (GoogleCalendarSync.Hash(item) != item.GoogleSyncedHash || !schedules.Remove(item)) continue;
+                        if (GoogleCalendarSync.Changed(item) || !schedules.Remove(item)) continue;
                         Drop(item.GoogleEventId);
                         result.DataChanged = result.ListChanged = true;
                     }
@@ -945,23 +988,23 @@ namespace ScheduleWidget
         // A PATCH / insert went through: the schedule takes the event Google sent back — which also brings what was changed
         // only on Google meanwhile (the fields this PC did not send) — unless the user edited it again during the request
         // (then that edit goes up next sync).
-        private static void Accept(ScheduleItem item, JObject answer, string hash, GoogleSyncResult result)
+        private static void Accept(ScheduleItem item, JObject answer, string hash, string color, GoogleSyncResult result)
         {
             item.GoogleRefusedHash = null;
             result.DataChanged = true;
             GoogleEvent there = TryParseEvent(answer);
             if (there != null) item.GoogleEndMinutes = there.EndMinutes;
-            if (there != null && GoogleCalendarSync.Hash(item) == hash) result.ListChanged |= ApplyRemote(item, there);
-            else MarkSynced(item, hash);
+            if (there != null && GoogleCalendarSync.Hash(item) == hash && GoogleCalendarSync.ColorOf(item) == color) result.ListChanged |= ApplyRemote(item, there);
+            else MarkSynced(item, hash, color);
         }
 
-        // Events taken out of the widget stay out while a read may still bring them: dropped once their date is over a month
-        // past (no read reaches further back), or, date unknown, once a full read no longer has them.
+        // Events taken out of the widget stay out while a read may still bring them: dropped once their date is past the start
+        // of the read range (no read reaches further back), or, date unknown, once a full read no longer has them.
         private static Dictionary<string, string> TrimHidden(Dictionary<string, string> hidden, ICollection<string> linked, IEnumerable<GoogleEvent> remote,
             bool full, DateTime today)
         {
             var read = new HashSet<string>(remote.Select(e => e.Id));
-            DateTime past = today.Date.AddDays(-31);
+            DateTime past = GoogleCalendarSync.WindowStart(today).AddDays(-1);
             var kept = new List<KeyValuePair<string, string>>();
             foreach (var entry in hidden)
             {
@@ -1417,24 +1460,28 @@ namespace ScheduleWidget
             return null;
         }
 
-        private static void MarkSynced(ScheduleItem item, string hash)
+        private static void MarkSynced(ScheduleItem item, string hash, string color)
         {
             item.GoogleSyncedHash = hash;
+            item.GoogleSyncedColor = color;
             item.GoogleSyncedPeriod = item.Period;
         }
 
-        // Returns whether what the lists show (title, date, time, 완료) changed.
+        // Returns whether what the lists show (title, date, time, 완료, color) changed.
         private static bool ApplyRemote(ScheduleItem item, GoogleEvent e)
         {
             bool shown = item.Title != e.Title || item.Period != e.Period || item.Time != e.Time || item.IsCompleted != e.Completed ||
-                item.EndPeriod != e.EndPeriod;
+                item.EndPeriod != e.EndPeriod || GoogleCalendarSync.ColorOf(item) != e.Color;
             item.Title = e.Title;
             item.Period = e.Period;
             item.EndPeriod = e.EndPeriod; // 여러 날 on Google: a range here too (one day: none)
             item.Time = e.Time;
             item.IsCompleted = e.Completed;
+            // The color travels with the event (other PCs, another account switched back to); none there clears it here.
+            if (GoogleCalendarSync.ColorOf(item) != e.Color) item.Color = e.Color;
             item.GoogleEndMinutes = e.EndMinutes;
             item.GoogleSyncedHash = GoogleCalendarSync.Hash(e);
+            item.GoogleSyncedColor = e.Color;
             item.GoogleSyncedPeriod = e.Period;
             return shown;
         }
@@ -1444,7 +1491,10 @@ namespace ScheduleWidget
         {
             var body = new JObject { ["summary"] = Summary(item.Title) };
             SetTimes(body, item, wasTimed: null);
-            body["extendedProperties"] = new JObject { ["private"] = new JObject { [CompletedKey] = item.IsCompleted ? "1" : "0", [AppKey] = "1" } };
+            var properties = new JObject { [CompletedKey] = item.IsCompleted ? "1" : "0", [AppKey] = "1" };
+            string color = GoogleCalendarSync.ColorOf(item);
+            if (color != null) properties[ColorKey] = color;
+            body["extendedProperties"] = new JObject { ["private"] = properties };
             return body;
         }
 
@@ -1474,6 +1524,8 @@ namespace ScheduleWidget
                 SetTimes(body, item, known ? was[2].Length > 0 : (bool?)null, known ? wasEnd.Length > 0 : (bool?)null);
             var properties = new JObject();
             if (!known || was[3] != (item.IsCompleted ? "1" : "0")) properties[CompletedKey] = item.IsCompleted ? "1" : "0";
+            string color = GoogleCalendarSync.ColorOf(item);
+            if (color != item.GoogleSyncedColor) properties[ColorKey] = color ?? ""; // "" clears it (a removed color)
             if (owned && (body.Count > 0 || properties.Count > 0)) properties[AppKey] = "1";
             if (properties.Count > 0) body["extendedProperties"] = new JObject { ["private"] = properties };
             return body;
@@ -1544,6 +1596,7 @@ namespace ScheduleWidget
                 Id = id,
                 Title = string.IsNullOrWhiteSpace(summary) ? GoogleCalendarSync.Untitled : summary.Trim(),
                 Completed = Text(properties?[CompletedKey]) == "1",
+                Color = GoogleCalendarSync.NormalizeColor(Text(properties?[ColorKey])),
                 AppTag = Text(properties?[AppKey]) == "1",
                 LegacyApp = properties?[CompletedKey] != null,
                 Recurring = e["recurringEventId"] != null || e["recurrence"] != null,
@@ -1597,15 +1650,16 @@ namespace ScheduleWidget
             token.Type == JTokenType.Date ? (token.Value<object>() is DateTimeOffset o ? o : new DateTimeOffset(token.Value<DateTime>()))
                 : DateTimeOffset.Parse((string)token, CultureInfo.InvariantCulture);
 
-        // What one sync reads, in the background: everything from 30 days ago through 8 weeks ahead with repeating events
-        // listed date by date, then the one-off events from there to two years ahead (repeating ones are left out there).
+        // What one sync reads, in the background (two list requests, whatever the ranges): everything from 30 days ago through
+        // 8 weeks ahead with repeating events listed date by date, then the one-off events from a year ago to two years ahead
+        // (repeating ones are left out there: a year of a daily meeting would be hundreds of dates).
         // updatedSince: only what changed on Google since then (deleted ones come as "cancelled" and are skipped).
         private Task<List<GoogleEvent>> ReadEventsAsync(DateTime today, DateTime? updatedSince) => Task.Run(async () =>
         {
             DateTime split = GoogleCalendarSync.RecurringEnd(today).AddDays(1);
-            List<GoogleEvent> events = await ListEventsAsync(GoogleCalendarSync.WindowStart(today), split, true, updatedSince).ConfigureAwait(false);
+            List<GoogleEvent> events = await ListEventsAsync(GoogleCalendarSync.RecentStart(today), split, true, updatedSince).ConfigureAwait(false);
             var seen = new HashSet<string>(events.Select(e => e.Id));
-            foreach (GoogleEvent e in await ListEventsAsync(split.AddDays(-1), GoogleCalendarSync.WindowEnd(today), false, updatedSince).ConfigureAwait(false))
+            foreach (GoogleEvent e in await ListEventsAsync(GoogleCalendarSync.WindowStart(today), GoogleCalendarSync.WindowEnd(today), false, updatedSince).ConfigureAwait(false))
                 if (!e.Recurring && seen.Add(e.Id)) events.Add(e);
             return events;
         });

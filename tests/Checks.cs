@@ -518,6 +518,7 @@ namespace ScheduleWidget.Checks
                 Run("Failed mini saves can be cancelled and retried without persistence or sync leaks", ScheduleTransactionHardening);
                 Run("Failed delete and completion actions never send remote writes", RejectedScheduleActionsNeverSync);
                 Run("Unsaved Google stop and sign-out remain visible until a successful retry", GooglePersistenceWarnings);
+                GoogleAccountSwitchChecks();
                 Run("Auxiliary editors fit secondary monitors and restore size after temporary fitting", AuxiliaryPlacementRegression);
                 Run("Small secondary monitors keep settings and playlist save actions reachable", AuxiliaryEditorLayoutRegression);
                 Run("Disabling Google sync and closing the app cancel pending work without retry errors", GoogleWindowCancellationRegression);
