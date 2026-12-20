@@ -42,9 +42,14 @@ namespace ScheduleWidget
         public int RateLimitFailures { get; set; }
         // Google event ids that were in sync last time; one that no longer has a local item was deleted here.
         public List<string> SyncedEventIds { get; set; } = new List<string>();
-        // Of those, the events this app made that have no guests: deleting the schedule here deletes them on Google too.
-        // Any other event (a shared meeting, one made in Google Calendar) only leaves the widget and stays on Google.
+        // Of those, the events without guests (made here or in Google Calendar): deleting the schedule here deletes them on
+        // Google too. A shared one (guests, or someone else's invitation) only leaves the widget and stays on Google.
         public List<string> OwnedEventIds { get; set; } = new List<string>();
+        // 반복 일정: the repeating Google events of this PC's rules (AppData.RepeatingSchedules) that were in sync last time;
+        // one whose rule is gone here was deleted here (it is deleted on Google, all its dates with it).
+        public List<string> SyncedSeriesIds { get; set; } = new List<string>();
+        // The calendar's time zone as Google names it ("Asia/Seoul"): a repeating event with a time needs it.
+        public string CalendarTimeZone { get; set; }
         // Google events taken out of the widget only (id → date, null when unknown): not brought back while they stay there.
         public Dictionary<string, string> HiddenEvents { get; set; } = new Dictionary<string, string>();
         // 1 once the schedules linked by older versions were sorted into OwnedEventIds (their first full read).
@@ -149,6 +154,15 @@ namespace ScheduleWidget
         public string Color { get; set; }
         // One date of a repeating event (only those from today through 8 weeks ahead are brought here).
         public bool Recurring { get; set; }
+        // A date of a repeating event: that event's id and the date the rule gave it ("yyyy-MM-dd", here; kept when the date
+        // alone is moved on Google).
+        public string RecurringEventId { get; set; }
+        public string OriginalDate { get; set; }
+        // A repeating event itself (read only to keep this PC's 반복 일정 rules in step): its rule when it is one this app can
+        // keep (매주 / 매월 / 매년 from the first date, optionally until a day), else null.
+        public bool IsMaster { get; set; }
+        public string Repeat { get; set; }
+        public string RepeatUntil { get; set; }
         // Made by this app (private property scheduleWidget=1). LegacyApp: written by an older version (완료 property only) —
         // which it wrote on every event it sent, also on a Google-made one it only edited, so on its own it proves nothing.
         public bool AppTag { get; set; }
@@ -162,7 +176,7 @@ namespace ScheduleWidget
     {
         public List<ScheduleItem> Insert { get; } = new List<ScheduleItem>();           // local only → create on Google
         public List<ScheduleItem> Patch { get; } = new List<ScheduleItem>();            // changed here → update on Google (what changed)
-        public List<string> DeleteRemote { get; } = new List<string>();                 // an app-made event deleted here → delete on Google
+        public List<string> DeleteRemote { get; } = new List<string>();                 // an event without guests deleted here → delete on Google
         public Dictionary<string, string> Unlink { get; } = new Dictionary<string, string>(); // any other one deleted here → out of the widget (id → date)
         public List<KeyValuePair<ScheduleItem, GoogleEvent>> UpdateLocal { get; } = new List<KeyValuePair<ScheduleItem, GoogleEvent>>();
         public List<KeyValuePair<ScheduleItem, GoogleEvent>> UpdateLength { get; } = new List<KeyValuePair<ScheduleItem, GoogleEvent>>(); // only its length changed there
@@ -175,6 +189,13 @@ namespace ScheduleWidget
         public List<KeyValuePair<ScheduleItem, GoogleEvent>> Link { get; } = new List<KeyValuePair<ScheduleItem, GoogleEvent>>();
         // Never sent (old completed or refused) and the same as a linked schedule here: an extra copy, taken out.
         public List<ScheduleItem> DropCopy { get; } = new List<ScheduleItem>();
+        // 반복 일정: a date of one of this PC's repeating events that is not here yet (its rule, the date on Google).
+        public List<KeyValuePair<ScheduleItem, GoogleEvent>> AddOccurrence { get; } = new List<KeyValuePair<ScheduleItem, GoogleEvent>>();
+        // A date of one of this PC's repeating events taken out here (삭제 → 이 일정만): deleted on Google too.
+        public List<string> DeleteInstance { get; } = new List<string>();
+        // A date made here by a rule that its repeating event on Google no longer has (taken out on another PC or in Google
+        // Calendar), not edited here: it leaves this PC too, and the rule never makes it again.
+        public List<ScheduleItem> DropOccurrence { get; } = new List<ScheduleItem>();
     }
 
     /// <summary>What one calendar sync did: the app saves and redraws only when something changed.</summary>
@@ -236,6 +257,35 @@ namespace ScheduleWidget
         /// <summary>Edited here since the last sync (what Google shows, or the widget color kept with the event).</summary>
         public static bool Changed(ScheduleItem item) => Hash(item) != item.GoogleSyncedHash || ColorOf(item) != item.GoogleSyncedColor;
 
+        // ---- 반복 일정 (a rule of AppData.RepeatingSchedules ↔ one repeating Google event) ----
+
+        /// <summary>What a rule's repeating event shows: its first date's schedule, the kind and the last day.</summary>
+        public static string RuleHash(ScheduleItem rule) => Hash(rule.Title, rule.Period, rule.Time, false, EndOf(rule)) +
+            "\u001f" + rule.Repeat + "\u001f" + (rule.RepeatUntil ?? "");
+        public static string RuleHash(GoogleEvent e) => Hash(e.Title, e.Period, e.Time, false, e.EndPeriod) +
+            "\u001f" + e.Repeat + "\u001f" + (e.RepeatUntil ?? "");
+
+        /// <summary>A rule edited here since its repeating event was last sent or read.</summary>
+        public static bool RuleChanged(ScheduleItem rule) => RuleHash(rule) != rule.GoogleSyncedHash || ColorOf(rule) != rule.GoogleSyncedColor;
+
+        /// <summary>A rule Google refused as it is now (not sent again until it is edited).</summary>
+        public static bool RuleRefused(ScheduleItem rule) => rule.GoogleRefusedHash != null && rule.GoogleRefusedHash == RuleHash(rule);
+
+        /// <summary>A rule that waits to go up (never sent, no answer yet, or edited since).</summary>
+        public static bool PendingRule(ScheduleItem rule) =>
+            rule != null && !RuleRefused(rule) && (string.IsNullOrEmpty(rule.GoogleEventId) || rule.GoogleSyncedHash == null || RuleChanged(rule));
+
+        /// <summary>A rule on the linked calendar exactly as it is here.</summary>
+        public static bool RuleOnCalendar(ScheduleItem rule) =>
+            rule != null && !string.IsNullOrEmpty(rule.GoogleEventId) && rule.GoogleSyncedHash != null && !RuleChanged(rule);
+
+        /// <summary>The repeating event a date's id ("…_20261005", "…_20261005T090000Z") belongs to, or null.</summary>
+        public static string MasterOf(string id)
+        {
+            if (!IsRecurringInstanceId(id, out _)) return null;
+            return id.Substring(0, id.LastIndexOf('_'));
+        }
+
         /// <summary>
         /// Waits to go up to Google: never sent (and not left out by the rules below — an old completed one, one Google
         /// refused), sent without an answer yet, or edited since the last sync. What a last sync before 로그아웃 tries to send,
@@ -244,6 +294,8 @@ namespace ScheduleWidget
         public static bool Pending(ScheduleItem item, DateTime today)
         {
             if (item == null || !TryDate(item.Period, out DateTime date) || IsRefused(item)) return false;
+            // A date of a 반복 일정 goes up with its rule (PendingRule); only an edit to a date already linked waits here.
+            if (item.SeriesId.HasValue) return !string.IsNullOrEmpty(item.GoogleEventId) && item.GoogleSyncedHash != null && Changed(item);
             if (string.IsNullOrEmpty(item.GoogleEventId)) return !(item.IsCompleted && (item.EndDate ?? date) < RecentStart(today));
             return item.GoogleSyncedHash == null || Changed(item);
         }
@@ -267,23 +319,52 @@ namespace ScheduleWidget
         public static bool IsRefused(ScheduleItem item) => item.GoogleRefusedHash != null && item.GoogleRefusedHash == Hash(item);
 
         /// <summary>
-        /// What deleting this schedule here does on Google: true = the event is deleted there too (this app made it and it has
-        /// no guests); false = it stays on Google and only leaves the widget. For the 삭제 confirmation text.
+        /// What deleting this schedule here does on Google: true = the event is deleted there too (it has no guests); false =
+        /// it stays on Google and only leaves the widget (a shared meeting or invitation). For the 삭제 confirmation text.
         /// </summary>
         public static bool DeletesOnGoogle(GoogleCalendarSettings settings, ScheduleItem item) =>
             settings?.OwnedEventIds != null && !string.IsNullOrEmpty(item?.GoogleEventId) && settings.OwnedEventIds.Contains(item.GoogleEventId);
 
-        /// <summary>One date of a repeating Google event, by the id Google gives it ("…_20261005" or "…_20261005T090000Z").</summary>
+        /// <summary>
+        /// One date of a repeating Google event, by the id Google gives it ("…_20261005" or "…_20261005T090000Z"). A timed
+        /// one names its start in UTC: the date is this PC's (an 08:00 date in Seoul is "…_20261004T230000Z", the 5th here).
+        /// </summary>
         public static bool IsRecurringInstanceId(string id, out DateTime date)
         {
             date = default(DateTime);
             var match = System.Text.RegularExpressions.Regex.Match(id ?? "", @"\A[a-v0-9]+_(\d{8})(T\d{6}Z?)?\z");
-            return match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+            if (!match.Success || !DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)) return false;
+            string time = match.Groups[2].Value;
+            if (time.EndsWith("Z", StringComparison.Ordinal) &&
+                DateTime.TryParseExact(match.Groups[1].Value + time, "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime utc))
+                date = DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().Date;
+            return true;
+        }
+
+        /// <summary>
+        /// Dates taken out here (삭제 → 이 일정만) whose Google date is not deleted yet: a date of the rule's repeating event
+        /// still remembered as in sync but no longer linked here. They wait to go up like an edit (로그아웃 waits for them).
+        /// </summary>
+        public static int UnsentSkips(GoogleCalendarSettings settings, IEnumerable<ScheduleItem> rules, IEnumerable<ScheduleItem> schedules)
+        {
+            if (settings?.SyncedEventIds == null || rules == null) return 0;
+            var linked = new HashSet<string>((schedules ?? new ScheduleItem[0]).Where(s => !string.IsNullOrEmpty(s.GoogleEventId)).Select(s => s.GoogleEventId), StringComparer.Ordinal);
+            int count = 0;
+            foreach (var rule in rules)
+            {
+                if (string.IsNullOrEmpty(rule?.GoogleEventId) || rule.RepeatSkips == null || rule.RepeatSkips.Count == 0) continue;
+                var skips = new HashSet<string>(rule.RepeatSkips, StringComparer.Ordinal);
+                count += settings.SyncedEventIds.Count(id => !linked.Contains(id) && MasterOf(id) == rule.GoogleEventId &&
+                    IsRecurringInstanceId(id, out DateTime day) && skips.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
+            }
+            return count;
         }
 
         /// <summary>
         /// Keeps <paramref name="owned"/> (see <see cref="GoogleCalendarSettings.OwnedEventIds"/>) in step with the events just
-        /// read: one with guests or a repeating one is never owned; one tagged by this app is. <paramref name="legacy"/> (the
+        /// read: one with guests (or organized by someone else) is never owned; any other is — made by this app or in Google
+        /// Calendar, a date of a repeating event too (deleting it here deletes that date there). <paramref name="legacy"/> (the
         /// first full read after the update) sorts the events older versions linked, which carry no tag: of those made here
         /// (<paramref name="madeHere"/>, see <see cref="MadeHereIds"/>), one read now counts as this app's own when an older
         /// version wrote it (its 완료 property) and it has no guests and does not repeat; one not read (dated over 30 days
@@ -298,8 +379,8 @@ namespace ScheduleWidget
             foreach (var e in remote)
             {
                 read.Add(e.Id);
-                if (e.Shared || e.Recurring) owned.Remove(e.Id);
-                else if ((e.AppTag || (legacy && e.LegacyApp && madeHere.Contains(e.Id))) && !owned.Contains(e.Id)) owned.Add(e.Id);
+                if (e.Shared || e.IsMaster) owned.Remove(e.Id);
+                else if (!owned.Contains(e.Id)) owned.Add(e.Id);
             }
             if (!legacy) return;
             foreach (string id in madeHere)
@@ -318,17 +399,22 @@ namespace ScheduleWidget
         /// <summary>
         /// Two-way rules: every schedule here is added to the Google calendar and every Google event is brought here (a
         /// repeating one only for its next 8 weeks); a side that changed since the last sync wins (both changed → this PC
-        /// wins for what it changed). Nothing is deleted automatically: a schedule deleted here (TODO list or mini window)
-        /// deletes its Google event only when this app made it and it has no guests (<paramref name="ownedIds"/>) — any other
-        /// event only leaves the widget and is not brought back (<paramref name="hidden"/>); an event deleted on Google leaves
-        /// the schedule here as it is. Old completed schedules (over 30 days) are not uploaded, and a schedule Google refused
+        /// wins for what it changed). A schedule deleted here (TODO list or mini window) deletes its Google event when it has
+        /// no guests (<paramref name="ownedIds"/>) — a shared one only leaves the widget and is not brought back
+        /// (<paramref name="hidden"/>); an event deleted on Google takes the schedule here away before the plan
+        /// (TakeGoogleEventDeletions) unless it was edited here. Old completed schedules (over 30 days) are not uploaded, and a
+        /// schedule Google refused
         /// is not sent again until it is edited.
         /// </summary>
         /// <param name="fillPast">Bring here the one-off events dated before the last 30 days too (the first read of a
         /// calendar: a first link, or another account's calendar taking over). Later syncs only bring the recent ones, so an
         /// old event taken out of the widget long ago (no longer remembered as hidden) never comes back.</param>
+        /// <param name="rules">this PC's 반복 일정 rules: the dates of their repeating events link to the dates made here by
+        /// rule and date (made here when missing, deleted on Google when taken out here); those dates never go up one by one.</param>
+        /// <param name="busy">repeating events just sent (new or changed): their dates are read again next sync.</param>
         public static GoogleSyncPlan Plan(IList<ScheduleItem> local, IList<GoogleEvent> remote, ICollection<string> syncedIds, DateTime today,
-            ICollection<string> ownedIds = null, IDictionary<string, string> hidden = null, bool fillPast = false)
+            ICollection<string> ownedIds = null, IDictionary<string, string> hidden = null, bool fillPast = false,
+            IEnumerable<ScheduleItem> rules = null, ICollection<string> busy = null, bool fullRead = false)
         {
             var plan = new GoogleSyncPlan();
             var synced = new HashSet<string>(syncedIds ?? new string[0]);
@@ -342,13 +428,28 @@ namespace ScheduleWidget
             // Unlinked schedules by what they show: a new Google event equal to one links to it (once) instead of making a copy.
             var unlinked = new Dictionary<string, Queue<ScheduleItem>>(StringComparer.Ordinal);
             foreach (var item in local)
-                if (string.IsNullOrEmpty(item.GoogleEventId) && HasDate(item.Period))
+                if (string.IsNullOrEmpty(item.GoogleEventId) && !item.SeriesId.HasValue && HasDate(item.Period))
                 {
                     string key = Hash(item);
                     if (!unlinked.TryGetValue(key, out var same)) unlinked[key] = same = new Queue<ScheduleItem>();
                     same.Enqueue(item);
                 }
             var matched = new HashSet<ScheduleItem>();
+            // 반복 일정: the rules by their repeating event, and their dates by rule and date (a date whose event is not in this
+            // read can link to another id of that date: the repeating event's time changed on Google).
+            var series = new Dictionary<string, ScheduleItem>(StringComparer.Ordinal);
+            foreach (var rule in rules ?? new ScheduleItem[0])
+                if (!string.IsNullOrEmpty(rule?.GoogleEventId) && !series.ContainsKey(rule.GoogleEventId)) series[rule.GoogleEventId] = rule;
+            var sent = new HashSet<string>(busy ?? new string[0], StringComparer.Ordinal);
+            var dates = new Dictionary<string, ScheduleItem>(StringComparer.Ordinal);
+            foreach (var item in local)
+                if (item.SeriesId.HasValue && !string.IsNullOrEmpty(item.SeriesDate) &&
+                    (string.IsNullOrEmpty(item.GoogleEventId) || !remoteById.ContainsKey(item.GoogleEventId)))
+                {
+                    string key = item.SeriesId.Value.ToString("N") + "|" + item.SeriesDate;
+                    if (!dates.TryGetValue(key, out var have) || (!string.IsNullOrEmpty(have.GoogleEventId) && string.IsNullOrEmpty(item.GoogleEventId))) dates[key] = item;
+                }
+            bool Skipped(ScheduleItem rule, string date) => rule.RepeatSkips != null && date != null && rule.RepeatSkips.Contains(date);
             void Add(GoogleEvent e)
             {
                 if (unlinked.TryGetValue(Hash(e), out var same) && same.Count > 0)
@@ -364,12 +465,42 @@ namespace ScheduleWidget
             {
                 if (string.IsNullOrEmpty(id) || localById.ContainsKey(id)) continue;
                 remoteById.TryGetValue(id, out GoogleEvent there);
+                string master = MasterOf(id);
+                if (master != null && series.TryGetValue(master, out ScheduleItem own))
+                {
+                    // A date of this PC's repeating event no longer linked here: taken out (삭제 → 이 일정만) → deleted there;
+                    // otherwise only unlinked here (the rule changed, a color for all): it links again below.
+                    string date = there?.OriginalDate ?? (IsRecurringInstanceId(id, out DateTime day) ? day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null);
+                    if (Skipped(own, date) && !sent.Contains(master)) plan.DeleteInstance.Add(id);
+                    continue;
+                }
                 if (owned.Contains(id) && !(there?.Shared ?? false)) plan.DeleteRemote.Add(id);
                 else plan.Unlink[id] = there?.LastPeriod ?? (IsRecurringInstanceId(id, out DateTime day) ? day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null);
             }
 
             foreach (var e in remoteById.Values)
             {
+                if (e.RecurringEventId != null && series.TryGetValue(e.RecurringEventId, out ScheduleItem rule))
+                {
+                    if (sent.Contains(e.RecurringEventId)) continue; // just sent: its dates are read again next time
+                    if (localById.TryGetValue(e.Id, out ScheduleItem linked))
+                    {
+                        plan.Remote[linked] = e;
+                        var pair = new KeyValuePair<ScheduleItem, GoogleEvent>(linked, e);
+                        if (Changed(linked)) { if (!IsRefused(linked)) plan.Patch.Add(linked); }
+                        else if (Hash(e) != linked.GoogleSyncedHash || e.Color != linked.GoogleSyncedColor) plan.UpdateLocal.Add(pair);
+                        else if (linked.GoogleEndMinutes != e.EndMinutes) plan.UpdateLength.Add(pair);
+                        continue;
+                    }
+                    string date = e.OriginalDate ?? e.Period;
+                    if (Skipped(rule, date)) { if (!plan.DeleteInstance.Contains(e.Id)) plan.DeleteInstance.Add(e.Id); continue; }
+                    if (dates.TryGetValue(rule.Id.ToString("N") + "|" + date, out ScheduleItem made) && matched.Add(made))
+                        plan.Link.Add(new KeyValuePair<ScheduleItem, GoogleEvent>(made, e));
+                    else if (!dates.ContainsKey(rule.Id.ToString("N") + "|" + date) && TryDate(date, out DateTime when) && when >= today.Date &&
+                        !local.Any(s => s.SeriesId == rule.Id && s.SeriesDate == date))
+                        plan.AddOccurrence.Add(new KeyValuePair<ScheduleItem, GoogleEvent>(rule, e));
+                    continue;
+                }
                 if (synced.Contains(e.Id) && !localById.ContainsKey(e.Id)) continue; // deleted here (above)
                 if (localById.TryGetValue(e.Id, out ScheduleItem item))
                 {
@@ -379,7 +510,9 @@ namespace ScheduleWidget
                     else if (Hash(e) != item.GoogleSyncedHash || e.Color != item.GoogleSyncedColor) plan.UpdateLocal.Add(pair);
                     else if (item.GoogleEndMinutes != e.EndMinutes) plan.UpdateLength.Add(pair);
                 }
-                else if (hidden != null && hidden.ContainsKey(e.Id)) continue; // taken out of the widget: stays out
+                else if (hidden != null && (hidden.ContainsKey(e.Id) || (e.RecurringEventId != null && hidden.ContainsKey(e.RecurringEventId))))
+                    continue; // taken out of the widget (a date of a repeating event deleted here that Google kept too): stays out
+                else if (e.RecurringEventId != null && sent.Contains(e.RecurringEventId)) continue; // a repeating event just sent or deleted here
                 else if (e.Recurring) { if (TryDate(e.Period, out DateTime date) && date >= today.Date && date <= recurringEnd) Add(e); }
                 else if (fillPast || !(TryDate(e.LastPeriod, out DateTime last) && last < oldest)) Add(e);
             }
@@ -387,8 +520,32 @@ namespace ScheduleWidget
             // What a linked schedule shows (and its color), for spotting an unlinked copy that never goes up.
             var linkedShown = new HashSet<string>(local.Where(s => !string.IsNullOrEmpty(s.GoogleEventId)).Select(s => Hash(s) + "\u001f" + ColorOf(s)), StringComparer.Ordinal);
 
+            // A full read lists every date of a repeating event from 30 days ago through 8 weeks ahead: a date made here as its
+            // rule gives it (not edited, not linked) that is not there was taken out there.
+            var ruleEvents = new Dictionary<Guid, string>();
+            foreach (var pair in series)
+                if (pair.Value.GoogleSyncedHash != null && !RuleChanged(pair.Value) && !sent.Contains(pair.Key)) ruleEvents[pair.Value.Id] = pair.Key;
+            DateTime recent = RecentStart(today);
             foreach (var item in local)
             {
+                if (fullRead && item.SeriesId.HasValue && string.IsNullOrEmpty(item.GoogleEventId) && !matched.Contains(item) &&
+                    ruleEvents.ContainsKey(item.SeriesId.Value) && !Changed(item) && !item.IsCompleted && item.SeriesDate == item.Period &&
+                    TryDate(item.SeriesDate, out DateTime made) && made > recent && made < recurringEnd &&
+                    !remoteById.Values.Any(e => e.RecurringEventId == ruleEvents[item.SeriesId.Value] && (e.OriginalDate ?? e.Period) == item.SeriesDate))
+                {
+                    plan.DropOccurrence.Add(item);
+                    continue;
+                }
+                if (item.SeriesId.HasValue)
+                {
+                    // A date of a 반복 일정: never sent on its own (it goes up with its rule). One linked and edited here is
+                    // sent to its date on Google (unless that event was just sent: then next time).
+                    if (matched.Contains(item) || string.IsNullOrEmpty(item.GoogleEventId) || localById[item.GoogleEventId] != item ||
+                        remoteById.ContainsKey(item.GoogleEventId) || item.GoogleSyncedHash == null) continue;
+                    string master = MasterOf(item.GoogleEventId);
+                    if (Changed(item) && !IsRefused(item) && (master == null || !sent.Contains(master))) plan.Patch.Add(item);
+                    continue;
+                }
                 if (string.IsNullOrEmpty(item.GoogleEventId))
                 {
                     if (matched.Contains(item)) continue; // linked to its Google event above
@@ -765,7 +922,10 @@ namespace ScheduleWidget
         /// answer taken in) and is about to wait, and once more at the end: a save meanwhile (a window move) can then tell
         /// those changes from the user's own edits.
         /// </summary>
-        public async Task<GoogleSyncResult> SyncAsync(GoogleCalendarSettings settings, List<ScheduleItem> schedules, Action ownChanges = null)
+        /// <param name="rules">this PC's 반복 일정 rules (AppData.RepeatingSchedules): each goes up as one repeating event,
+        /// its dates link to that event's dates (see <see cref="SyncRulesAsync"/>). Null: none are kept here.</param>
+        public async Task<GoogleSyncResult> SyncAsync(GoogleCalendarSettings settings, List<ScheduleItem> schedules, Action ownChanges = null,
+            List<ScheduleItem> rules = null)
         {
             using (operations.Begin())
             {
@@ -781,22 +941,29 @@ namespace ScheduleWidget
                     bool full = lastFullRead.Date != today || !readBefore.HasValue || settings.OwnershipVersion < 1;
                     // Taken before reading: whatever changes on Google from now on is read by the next sync, however long this one runs.
                     DateTime readStarted = DateTime.UtcNow;
-                    List<GoogleEvent> remote;
+                    EventRead read;
                     // A few minutes back from the last read's start: this PC's clock and Google's may differ a little.
-                    try { remote = await ReadEventsAsync(today, full ? null : readBefore?.AddMinutes(-10)); }
+                    try { read = await ReadEventsAsync(today, full ? null : readBefore?.AddMinutes(-10)); }
                     catch (GoogleRequestException ex) when (!full && ex.Status == HttpStatusCode.Gone)
                     {
                         full = true; // Google no longer answers "what changed" from that long ago: read everything
-                        remote = await ReadEventsAsync(today, null);
+                        read = await ReadEventsAsync(today, null);
                     }
                     operations.Check();
+                    List<GoogleEvent> remote = read.Events;
+                    if (!string.IsNullOrEmpty(read.TimeZone)) settings.CalendarTimeZone = read.TimeZone;
+                    // 반복 일정 first: the rules' repeating events (new, changed, deleted here, changed on Google) and their dates here.
+                    var busy = new HashSet<string>(StringComparer.Ordinal);
+                    if (rules != null) await SyncRulesAsync(settings, rules, schedules, read, today, busy, result, ownChanges, full);
+                    operations.Check();
+                    if (TakeGoogleEventDeletions(settings, schedules, read, today, full)) result.DataChanged = result.ListChanged = true;
                     var linked = new HashSet<string>(schedules.Where(s => !string.IsNullOrEmpty(s.GoogleEventId)).Select(s => s.GoogleEventId));
                     var owned = new HashSet<string>(settings.OwnedEventIds ?? new List<string>());
                     GoogleCalendarSync.UpdateOwnership(owned, remote, GoogleCalendarSync.MadeHereIds(schedules), legacy: full && settings.OwnershipVersion < 1);
                     var hidden = new Dictionary<string, string>(settings.HiddenEvents ?? new Dictionary<string, string>());
                     // Nothing linked yet (a first link, or another account's calendar just took over): its past year comes here too.
                     bool fillPast = full && (settings.SyncedEventIds == null || settings.SyncedEventIds.Count == 0);
-                    var plan = GoogleCalendarSync.Plan(schedules, remote, settings.SyncedEventIds, today, owned, hidden, fillPast);
+                    var plan = GoogleCalendarSync.Plan(schedules, remote, settings.SyncedEventIds, today, owned, hidden, fillPast, rules, busy, full);
                     var synced = new HashSet<string>(settings.SyncedEventIds ?? new List<string>());
                     // Ids of this PC's schedules while this sync runs: one the user deletes before it ends must stay "synced", so the
                     // next sync handles the delete (dropping it here brought the deleted schedule back from Google).
@@ -821,7 +988,16 @@ namespace ScheduleWidget
                         ours.Remove(id);
                     }
 
-                    var read = new HashSet<string>(remote.Select(e => e.Id));
+                    var readIds = new HashSet<string>(remote.Select(e => e.Id));
+                    foreach (string id in plan.DeleteInstance)
+                    {
+                        // A date of a 반복 일정 taken out here: that date goes on Google (the repeating event stays).
+                        try { await SendAsync(new HttpMethod("DELETE"), EventUrl(id), null, allowMissing: true); }
+                        catch (GoogleRequestException ex) when (ex.IsRefusal) { result.Refused++; }
+                        operations.Check();
+                        synced.Remove(id);
+                        result.DataChanged = true;
+                    }
                     foreach (string id in plan.DeleteRemote)
                     {
                         synced.Remove(id);
@@ -829,7 +1005,7 @@ namespace ScheduleWidget
                         // Not read this time (outside the read range — e.g. an older version's event from months ago — or unchanged
                         // since the last read): looked at first. One that got guests or became a repeating event on Google meanwhile
                         // stays there, out of the widget only; one already gone there needs nothing.
-                        if (!read.Contains(id))
+                        if (!readIds.Contains(id))
                         {
                             JObject there = null;
                             bool looked = true;
@@ -837,7 +1013,7 @@ namespace ScheduleWidget
                             catch (GoogleRequestException ex) when (ex.IsRefusal) { looked = false; } // cannot look: deleted as planned
                             operations.Check();
                             if (looked && (there == null || Text(there["status"]) == "cancelled")) continue;
-                            if (looked && (IsShared(there) || there["recurrence"] != null || there["recurringEventId"] != null))
+                            if (looked && (IsShared(there) || there["recurrence"] != null))
                             {
                                 hidden[id] = TryParseEvent(there)?.LastPeriod;
                                 continue;
@@ -875,6 +1051,14 @@ namespace ScheduleWidget
                             operations.Check();
                         }
                         catch (Exception ex) when (IsRefusal(ex)) { Refuse(item, hash, result); continue; }
+                        if ((answer == null || Text(answer["status"]) == "cancelled") && item.SeriesId.HasValue)
+                        {
+                            // A date of a 반복 일정 gone on Google: it stays here as it is, no longer linked (never sent on its own).
+                            Drop(item.GoogleEventId);
+                            item.GoogleEventId = null;
+                            result.DataChanged = true;
+                            continue;
+                        }
                         if (answer == null || Text(answer["status"]) == "cancelled")
                         {
                             // Gone on Google meanwhile: the edited schedule is added again, under a new id (a deleted one stays taken).
@@ -961,11 +1145,23 @@ namespace ScheduleWidget
                     {
                         var item = pair.Key;
                         var e = pair.Value;
-                        if (!schedules.Contains(item) || !string.IsNullOrEmpty(item.GoogleEventId) || ours.Contains(e.Id)) continue;
+                        if (!schedules.Contains(item) || ours.Contains(e.Id)) continue;
+                        if (!string.IsNullOrEmpty(item.GoogleEventId))
+                        {
+                            // Only a date of a 반복 일정 links again (its old id is no longer there: the event's time changed).
+                            if (!item.SeriesId.HasValue) continue;
+                            Drop(item.GoogleEventId);
+                        }
+                        bool untouched = item.SeriesId.HasValue && !GoogleCalendarSync.Changed(item);
                         item.GoogleEventId = e.Id;
                         item.GoogleRefusedHash = null;
                         string color = GoogleCalendarSync.ColorOf(item);
-                        if (GoogleCalendarSync.Hash(item) == GoogleCalendarSync.Hash(e))
+                        if (untouched)
+                        {
+                            // A date as its rule made it: Google's copy of that date wins (완료, an edit made there).
+                            result.ListChanged |= ApplyRemote(item, e);
+                        }
+                        else if (GoogleCalendarSync.Hash(item) == GoogleCalendarSync.Hash(e))
                         {
                             result.ListChanged |= ApplyRemote(item, e);
                             if (color != null && e.Color == null) item.Color = color;
@@ -979,6 +1175,21 @@ namespace ScheduleWidget
                         }
                         synced.Add(e.Id);
                         result.DataChanged = true;
+                    }
+                    // A date of this PC's repeating event that is not here (made on another PC, or before this one made it).
+                    foreach (var pair in plan.AddOccurrence)
+                    {
+                        var rule = pair.Key;
+                        var e = pair.Value;
+                        if (ours.Contains(e.Id) || !rules.Contains(rule) || schedules.Any(s => s.GoogleEventId == e.Id) ||
+                            !DateTime.TryParseExact(e.OriginalDate ?? e.Period, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime day) ||
+                            schedules.Any(s => s.SeriesId == rule.Id && s.SeriesDate == (e.OriginalDate ?? e.Period))) continue;
+                        var item = RepeatRules.Occurrence(rule, day);
+                        item.GoogleEventId = e.Id;
+                        ApplyRemote(item, e);
+                        schedules.Add(item);
+                        synced.Add(e.Id);
+                        result.DataChanged = result.ListChanged = true;
                     }
                     // Inserts above may have adopted an event whose POST response was lost. It was already
                     // included in the pre-request AddLocal plan, so keep it out if linked or still pending here.
@@ -994,6 +1205,19 @@ namespace ScheduleWidget
                         ApplyRemote(item, e);
                         schedules.Add(item);
                         synced.Add(e.Id);
+                        result.DataChanged = result.ListChanged = true;
+                    }
+                    // A date of a 반복 일정 taken out on Google (another PC, Google Calendar): out here too, never made again.
+                    foreach (var item in plan.DropOccurrence)
+                    {
+                        if (!string.IsNullOrEmpty(item.GoogleEventId) || GoogleCalendarSync.Changed(item) || !schedules.Remove(item)) continue;
+                        var rule = RepeatRules.RuleOf(rules, item);
+                        if (rule != null)
+                        {
+                            if (rule.RepeatSkips == null) rule.RepeatSkips = new List<string>();
+                            if (!rule.RepeatSkips.Contains(item.SeriesDate)) rule.RepeatSkips.Add(item.SeriesDate);
+                            rule.RepeatSkips.Sort(StringComparer.Ordinal);
+                        }
                         result.DataChanged = result.ListChanged = true;
                     }
                     // An extra copy of a linked schedule that never goes up (still unlinked and unchanged): out of the list.
@@ -1016,7 +1240,7 @@ namespace ScheduleWidget
                     settings.SyncedEventIds = synced.Where(id => now.Contains(id) || ours.Contains(id)).OrderBy(id => id, StringComparer.Ordinal).ToList();
                     var kept = new HashSet<string>(settings.SyncedEventIds);
                     settings.OwnedEventIds = owned.Where(kept.Contains).OrderBy(id => id, StringComparer.Ordinal).ToList();
-                    settings.HiddenEvents = TrimHidden(hidden, kept, remote, full, today);
+                    settings.HiddenEvents = TrimHidden(hidden, kept, remote.Concat(read.Masters), full, today);
                     settings.LastSync = DateTime.Now;
                     settings.ReadStartedUtc = readStarted; // only once everything went through: a sync cut short is read again from before
                     if (full)
@@ -1034,6 +1258,303 @@ namespace ScheduleWidget
         }
 
         private static string EventUrl(string id) => EventsUrl + "/" + Uri.EscapeDataString(id);
+
+        /// <summary>
+        /// 반복 일정, before the schedules: a rule deleted here deletes its repeating event (every date of it); a repeating
+        /// event this app made on another PC becomes a rule here (its dates already brought here one by one join it); a rule's
+        /// event changed on Google (and not here) changes the rule and its dates not edited here; the dates are made; a new or
+        /// edited rule goes up as one repeating event (its dates are read and linked by the next sync: <paramref name="busy"/>).
+        /// </summary>
+        private async Task SyncRulesAsync(GoogleCalendarSettings settings, List<ScheduleItem> rules, List<ScheduleItem> schedules, EventRead read,
+            DateTime today, HashSet<string> busy, GoogleSyncResult result, Action ownChanges, bool full = false)
+        {
+            var syncedSeries = new HashSet<string>(settings.SyncedSeriesIds ?? new List<string>(), StringComparer.Ordinal);
+            void RememberSeries() => settings.SyncedSeriesIds = syncedSeries.OrderBy(id => id, StringComparer.Ordinal).ToList();
+            if (TakeGoogleDeletions(settings, rules, schedules, read, today, full, syncedSeries)) result.DataChanged = result.ListChanged = true;
+            // Brought from Google Calendar by an earlier build (dates from a year back): from today on, like one brought now.
+            foreach (var rule in rules.Where(r => r.RepeatMadeFrom == null && r.GoogleSyncedHash != null && !string.IsNullOrEmpty(r.GoogleEventId) &&
+                !r.GoogleEventId.StartsWith("sched", StringComparison.Ordinal)))
+            {
+                rule.RepeatMadeFrom = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                result.DataChanged = result.ListChanged = true;
+            }
+            var linkedRules = new HashSet<string>(rules.Where(r => !string.IsNullOrEmpty(r.GoogleEventId)).Select(r => r.GoogleEventId), StringComparer.Ordinal);
+            var deleted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string id in syncedSeries.Where(id => !linkedRules.Contains(id)).ToList())
+            {
+                try { await SendAsync(new HttpMethod("DELETE"), EventUrl(id), null, allowMissing: true); }
+                catch (GoogleRequestException ex) when (ex.IsRefusal)
+                {
+                    // Google keeps it: left alone there, and never brought back here as a rule (deleted here stays deleted).
+                    result.Refused++;
+                    if (settings.HiddenEvents == null) settings.HiddenEvents = new Dictionary<string, string>();
+                    settings.HiddenEvents[id] = null;
+                }
+                operations.Check();
+                syncedSeries.Remove(id);
+                deleted.Add(id);
+                busy.Add(id); // its dates in this read are stale: not brought here one by one
+                result.DataChanged = true;
+            }
+
+            foreach (var master in read.Masters)
+            {
+                if (deleted.Contains(master.Id)) continue;
+                var rule = rules.FirstOrDefault(r => r.GoogleEventId == master.Id);
+                if (rule == null)
+                {
+                    // Made by this app elsewhere (another PC) or in Google Calendar: kept here as a rule (its dates are made here
+                    // as far as the calendar is looked at, like a rule made here). A shared one (guests, an invitation) and one
+                    // repeating in a way this app does not keep (every 2 weeks, several weekdays, …) stay as they were: their
+                    // dates come one by one for 8 weeks.
+                    if (master.Repeat == null || master.Shared || (settings.HiddenEvents?.ContainsKey(master.Id) ?? false)) continue;
+                    // A schedule linked to this event while it was a one-off (made repeating on Google since): the rule's dates
+                    // take its place, unless it was edited here (then it stays as it is).
+                    if (schedules.RemoveAll(s => !s.SeriesId.HasValue && s.GoogleEventId == master.Id && s.GoogleSyncedHash != null && !GoogleCalendarSync.Changed(s)) > 0)
+                    {
+                        settings.SyncedEventIds?.Remove(master.Id); // not deleted here: nothing to delete there
+                        settings.OwnedEventIds?.Remove(master.Id);
+                    }
+                    rule = new ScheduleItem();
+                    ApplyMaster(rule, master);
+                    rule.GoogleEventId = master.Id;
+                    rule.RepeatMadeFrom = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture); // its past stays on Google
+                    rules.Add(rule);
+                    syncedSeries.Add(master.Id);
+                    foreach (var item in schedules.Where(s => !s.SeriesId.HasValue && GoogleCalendarSync.MasterOf(s.GoogleEventId) == master.Id))
+                    {
+                        string date = read.Events.FirstOrDefault(e => e.Id == item.GoogleEventId)?.OriginalDate;
+                        if (date == null && GoogleCalendarSync.IsRecurringInstanceId(item.GoogleEventId, out DateTime day) && !item.GoogleEventId.Contains("T"))
+                            date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                        item.SeriesId = rule.Id;
+                        item.SeriesDate = date ?? item.GoogleSyncedPeriod ?? item.Period;
+                    }
+                    result.DataChanged = result.ListChanged = true;
+                    continue;
+                }
+                // Edited here (this PC wins: sent below), or changed on Google into a rule this app cannot keep: left as it is.
+                if (GoogleCalendarSync.RuleChanged(rule) || master.Repeat == null) continue;
+                if (GoogleCalendarSync.RuleHash(master) == rule.GoogleSyncedHash && master.Color == rule.GoogleSyncedColor) continue;
+                ApplyMaster(rule, master);
+                // Its dates not edited here follow: one the rule no longer gives goes (이후 일정 삭제 on Google ends the rule);
+                // one not linked yet takes the rule's new title / time (a linked one gets its date's own change from Google).
+                foreach (var item in schedules.Where(s => s.SeriesId == rule.Id && !GoogleCalendarSync.Changed(s)).ToList())
+                {
+                    if (!DateTime.TryParseExact(item.SeriesDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime day) ||
+                        !RepeatRules.Gives(rule, day) || (rule.RepeatSkips?.Contains(item.SeriesDate) ?? false))
+                    {
+                        schedules.Remove(item);
+                        continue;
+                    }
+                    if (!string.IsNullOrEmpty(item.GoogleEventId)) continue;
+                    var made = RepeatRules.Occurrence(rule, day);
+                    item.Title = made.Title; item.Period = made.Period; item.EndPeriod = made.EndPeriod; item.Time = made.Time; item.Color = made.Color;
+                    RepeatRules.Fresh(item);
+                }
+                result.DataChanged = result.ListChanged = true;
+            }
+            if (RepeatRules.Materialize(schedules, rules, today)) result.DataChanged = result.ListChanged = true;
+
+            string zone = settings.CalendarTimeZone;
+            foreach (var rule in rules.ToList())
+            {
+                bool fresh = string.IsNullOrEmpty(rule.GoogleEventId) || rule.GoogleSyncedHash == null;
+                if (GoogleCalendarSync.RuleRefused(rule) || (!fresh && !GoogleCalendarSync.RuleChanged(rule))) continue;
+                if (!string.IsNullOrEmpty(rule.Time) && string.IsNullOrEmpty(zone)) continue; // the calendar's time zone comes with a read
+                string hash = GoogleCalendarSync.RuleHash(rule), color = GoogleCalendarSync.ColorOf(rule);
+                JObject answer = null;
+                try
+                {
+                    ownChanges?.Invoke();
+                    if (!fresh)
+                    {
+                        answer = await SendAsync(new HttpMethod("PATCH"), EventUrl(rule.GoogleEventId), RuleBody(rule, zone), allowMissing: true);
+                        operations.Check();
+                        if (answer == null || Text(answer["status"]) == "cancelled")
+                        {
+                            // Deleted on Google meanwhile: the rule edited here goes up again as a new repeating event.
+                            syncedSeries.Remove(rule.GoogleEventId);
+                            rule.GoogleEventId = GoogleCalendarSync.NewEventId();
+                            fresh = true;
+                        }
+                    }
+                    if (fresh)
+                    {
+                        string id = rule.GoogleEventId ?? GoogleCalendarSync.EventIdFor(rule);
+                        rule.GoogleEventId = id;
+                        rule.GoogleSyncedHash = null; // sent, no answer yet: sent again under the same id (Google's 409 links it)
+                        syncedSeries.Add(id);
+                        RememberSeries(); // at once: should this sync stop later, a rule deleted here meanwhile is still deleted there
+                        result.DataChanged = true;
+                        ownChanges?.Invoke();
+                        JObject body = RuleBody(rule, zone);
+                        body["id"] = id;
+                        try { answer = await SendAsync(HttpMethod.Post, EventsUrl, body, allowMissing: false); }
+                        catch (GoogleRequestException ex) when (ex.Status == HttpStatusCode.Conflict)
+                        {
+                            answer = await SendAsync(HttpMethod.Get, EventUrl(id), null, allowMissing: true);
+                            operations.Check();
+                            if (answer != null && Text(answer["status"]) != "cancelled")
+                                answer = await SendAsync(new HttpMethod("PATCH"), EventUrl(id), RuleBody(rule, zone), allowMissing: false); // made the first time
+                            else
+                            {
+                                syncedSeries.Remove(id);
+                                rule.GoogleEventId = id = GoogleCalendarSync.NewEventId(); // that id is taken by a deleted event
+                                syncedSeries.Add(id);
+                                RememberSeries();
+                                body["id"] = id;
+                                answer = await SendAsync(HttpMethod.Post, EventsUrl, body, allowMissing: false);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) when (IsRefusal(ex))
+                {
+                    rule.GoogleRefusedHash = hash; // not sent again until it is edited here
+                    result.Refused++;
+                    result.DataChanged = true;
+                    continue;
+                }
+                operations.Check();
+                string given = Text(answer?["id"]);
+                if (!string.IsNullOrEmpty(given) && given != rule.GoogleEventId)
+                {
+                    syncedSeries.Remove(rule.GoogleEventId);
+                    rule.GoogleEventId = given;
+                    syncedSeries.Add(given);
+                }
+                rule.GoogleRefusedHash = null;
+                GoogleEvent sent = TryParseEvent(answer);
+                if (sent != null) rule.GoogleEndMinutes = sent.EndMinutes;
+                rule.GoogleSyncedHash = hash; // what went up (an edit made meanwhile goes up next time)
+                rule.GoogleSyncedColor = color;
+                rule.GoogleSyncedPeriod = rule.Period;
+                busy.Add(rule.GoogleEventId);
+                result.DataChanged = true;
+            }
+            foreach (var rule in rules) if (!string.IsNullOrEmpty(rule.GoogleEventId)) syncedSeries.Add(rule.GoogleEventId);
+            settings.SyncedSeriesIds = syncedSeries.OrderBy(id => id, StringComparer.Ordinal).ToList();
+        }
+
+        // Deleted in Google Calendar (or by another PC): a whole repeating event takes its rule and dates away here; one date
+        // of it goes here too and is not made again. A rule or date edited here and not sent yet stays (this PC wins: it goes
+        // up again). Google lists what was deleted for a while; a full read also sees a repeating event or date simply gone.
+        private static bool TakeGoogleDeletions(GoogleCalendarSettings settings, List<ScheduleItem> rules, List<ScheduleItem> schedules, EventRead read,
+            DateTime today, bool full, HashSet<string> syncedSeries)
+        {
+            bool changed = false;
+            var forgotten = new HashSet<string>(StringComparer.Ordinal); // gone there: no DELETE for them later
+            var masters = new HashSet<string>(read.Masters.Select(m => m.Id), StringComparer.Ordinal);
+            DateTime windowStart = GoogleCalendarSync.WindowStart(today), windowEnd = GoogleCalendarSync.WindowEnd(today);
+            foreach (var rule in rules.ToList())
+            {
+                if (string.IsNullOrEmpty(rule.GoogleEventId) || rule.GoogleSyncedHash == null || GoogleCalendarSync.RuleChanged(rule)) continue;
+                bool listed = rule.StartDate.HasValue && rule.StartDate.Value <= windowEnd &&
+                    (!DateTime.TryParseExact(rule.RepeatUntil, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime until) || until >= windowStart);
+                if (!read.CancelledEvents.Contains(rule.GoogleEventId) && !(full && listed && !read.Seen.Contains(rule.GoogleEventId))) continue;
+                foreach (var item in schedules.Where(s => s.SeriesId == rule.Id).ToList())
+                {
+                    // A date edited here (완료 too) and not sent yet stays as a single schedule and goes up as one (this PC wins).
+                    if (item.GoogleSyncedHash != null && GoogleCalendarSync.Changed(item))
+                    {
+                        item.SeriesId = null;
+                        item.SeriesDate = null;
+                        item.GoogleEventId = null;
+                        item.GoogleSyncedHash = null;
+                        item.GoogleSyncedColor = null;
+                        item.GoogleSyncedPeriod = null;
+                    }
+                    else schedules.Remove(item);
+                }
+                forgotten.UnionWith((settings.SyncedEventIds ?? new List<string>()).Where(id => GoogleCalendarSync.MasterOf(id) == rule.GoogleEventId));
+                rules.Remove(rule);
+                syncedSeries.Remove(rule.GoogleEventId); // already gone there: nothing to delete
+                changed = true;
+            }
+
+            var gone = read.CancelledDates.Select(d => (d.Master, d.Date, d.Id)).ToList();
+            if (full)
+            {
+                // Every date from 30 days ago through 8 weeks ahead is listed: a linked one that is not was deleted there.
+                DateTime recent = GoogleCalendarSync.RecentStart(today), end = GoogleCalendarSync.RecurringEnd(today);
+                var listedDates = new HashSet<string>(read.Events.Where(e => e.RecurringEventId != null)
+                    .Select(e => e.RecurringEventId + "\u001f" + (e.OriginalDate ?? e.Period)), StringComparer.Ordinal);
+                foreach (var rule in rules)
+                {
+                    if (string.IsNullOrEmpty(rule.GoogleEventId) || rule.GoogleSyncedHash == null || GoogleCalendarSync.RuleChanged(rule) ||
+                        !masters.Contains(rule.GoogleEventId)) continue;
+                    foreach (var item in schedules.Where(s => s.SeriesId == rule.Id && !string.IsNullOrEmpty(s.GoogleEventId)))
+                        if (DateTime.TryParseExact(item.SeriesDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime day) &&
+                            day > recent && day < end && !listedDates.Contains(rule.GoogleEventId + "\u001f" + item.SeriesDate))
+                            gone.Add((rule.GoogleEventId, item.SeriesDate, item.GoogleEventId));
+                }
+            }
+            foreach (var (master, date, id) in gone)
+            {
+                var rule = rules.FirstOrDefault(r => r.GoogleEventId == master);
+                if (rule == null) continue;
+                var item = schedules.FirstOrDefault(s => s.SeriesId == rule.Id && (s.GoogleEventId == id || (string.IsNullOrEmpty(s.GoogleEventId) && s.SeriesDate == date)));
+                if (item != null && (item.GoogleSyncedHash == null || GoogleCalendarSync.Changed(item))) continue; // edited here: this PC wins
+                if (item != null) { schedules.Remove(item); changed = true; if (item.GoogleEventId != null) forgotten.Add(item.GoogleEventId); }
+                forgotten.Add(id);
+                if (rule.RepeatSkips == null) rule.RepeatSkips = new List<string>();
+                if (!rule.RepeatSkips.Contains(date)) { rule.RepeatSkips.Add(date); changed = true; }
+            }
+            if (settings.SyncedEventIds != null && settings.SyncedEventIds.RemoveAll(forgotten.Contains) > 0) changed = true;
+            return changed;
+        }
+
+        // A one-off schedule whose event was deleted in Google Calendar (or by another PC) goes here too — also a date of a
+        // repeating event made on Google, or all of them when that event goes. One edited here and not sent yet stays (this PC
+        // wins: it goes up again). Google lists what was deleted for a while; a full read also sees an event simply gone
+        // (only inside the read range, with a day's margin for time zones: what lies outside is never judged).
+        private static bool TakeGoogleEventDeletions(GoogleCalendarSettings settings, List<ScheduleItem> schedules, EventRead read, DateTime today, bool full)
+        {
+            var cancelledDates = new HashSet<string>(read.CancelledDates.Select(d => d.Id), StringComparer.Ordinal);
+            var listed = read.Seen;
+            DateTime windowStart = GoogleCalendarSync.WindowStart(today).AddDays(1), windowEnd = GoogleCalendarSync.WindowEnd(today).AddDays(-1);
+            DateTime recent = GoogleCalendarSync.RecentStart(today).AddDays(1), recurringEnd = GoogleCalendarSync.RecurringEnd(today).AddDays(-1);
+            bool Gone(ScheduleItem item)
+            {
+                string id = item.GoogleEventId, master = GoogleCalendarSync.MasterOf(id);
+                if (read.CancelledEvents.Contains(id) || cancelledDates.Contains(id) || (master != null && read.CancelledEvents.Contains(master))) return true;
+                if (!full || listed.Contains(id)) return false;
+                if (master != null)
+                    return GoogleCalendarSync.IsRecurringInstanceId(id, out DateTime day) && day > recent && day < recurringEnd;
+                if (!item.StartDate.HasValue) return false;
+                DateTime first = item.StartDate.Value, last = item.EndDate ?? first;
+                return first > windowStart && last < windowEnd;
+            }
+            var forgotten = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in schedules.ToList())
+            {
+                if (item.SeriesId.HasValue || string.IsNullOrEmpty(item.GoogleEventId) || item.GoogleSyncedHash == null || GoogleCalendarSync.Changed(item) ||
+                    !Gone(item)) continue;
+                schedules.Remove(item);
+                forgotten.Add(item.GoogleEventId);
+            }
+            if (forgotten.Count == 0) return false;
+            settings.SyncedEventIds?.RemoveAll(forgotten.Contains);
+            settings.OwnedEventIds?.RemoveAll(forgotten.Contains);
+            return true;
+        }
+
+        // A rule takes what its repeating event on Google shows.
+        private static void ApplyMaster(ScheduleItem rule, GoogleEvent master)
+        {
+            rule.Title = master.Title;
+            rule.Period = master.Period;
+            rule.EndPeriod = master.EndPeriod;
+            rule.Time = master.Time;
+            rule.Color = master.Color;
+            rule.Repeat = master.Repeat;
+            rule.RepeatUntil = master.RepeatUntil;
+            rule.IsCompleted = false;
+            rule.GoogleEndMinutes = master.EndMinutes;
+            rule.GoogleSyncedHash = GoogleCalendarSync.RuleHash(master);
+            rule.GoogleSyncedColor = master.Color;
+            rule.GoogleSyncedPeriod = master.Period;
+        }
 
         // Google will not take this one event as it is (bad data, no right to change that event, …), or its date cannot be
         // written: skip it and go on with the others.
@@ -1085,7 +1606,8 @@ namespace ScheduleWidget
             string.Join(",", s.SyncedEventIds ?? new List<string>()) + "\n" + string.Join(",", s.OwnedEventIds ?? new List<string>()) + "\n" +
             string.Join(",", (s.HiddenEvents ?? new Dictionary<string, string>()).OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => e.Key + "=" + e.Value)) + "\n" +
             string.Join(",", s.SyncedPetIds ?? new List<string>()) + "\n" + string.Join(",", s.FailedPetFiles ?? new List<string>()) + "\n" +
-            string.Join(",", s.RefusedPetDeletes ?? new List<string>());
+            string.Join(",", s.RefusedPetDeletes ?? new List<string>()) + "\n" +
+            string.Join(",", s.SyncedSeriesIds ?? new List<string>()) + "\n" + s.CalendarTimeZone;
 
         // The start of the last read that went through, as UTC; null when there is none, or when it lies ahead of this PC's
         // clock (the clock was set back): then the whole list is read.
@@ -1642,6 +2164,15 @@ namespace ScheduleWidget
         private static string LocalStamp(DateTime local) =>
             new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local)).ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
 
+        // The date a repeating event gave this date of it (it keeps that date when moved), or null.
+        private static string OriginalDateOf(JObject e)
+        {
+            if (!(e["originalStartTime"] is JObject original)) return null;
+            if (Text(original["date"]) != null)
+                return DateTime.ParseExact(Text(original["date"]), "yyyy-MM-dd", CultureInfo.InvariantCulture).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            return original["dateTime"] != null ? ParseDateTime(original["dateTime"]).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
+        }
+
         /// <summary>A Google event → the app's date / time / length / 완료 (null for events the app does not show).</summary>
         public static GoogleEvent ParseEvent(JObject e)
         {
@@ -1661,8 +2192,11 @@ namespace ScheduleWidget
                 AppTag = Text(properties?[AppKey]) == "1",
                 LegacyApp = properties?[CompletedKey] != null,
                 Recurring = e["recurringEventId"] != null || e["recurrence"] != null,
+                RecurringEventId = Text(e["recurringEventId"]),
+                IsMaster = e["recurrence"] is JArray,
                 Shared = IsShared(e)
             };
+            result.OriginalDate = OriginalDateOf(e);
             if (Text(start["date"]) != null)
             {
                 DateTime day = DateTime.ParseExact(Text(start["date"]), "yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -1686,7 +2220,84 @@ namespace ScheduleWidget
                 if (lastDay > startAt.Date)
                     result.EndPeriod = ScheduleItem.NormalizeEndPeriod(result.Period, lastDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             }
+            if (result.IsMaster) ReadRule((JArray)e["recurrence"], result);
             return result;
+        }
+
+        // A repeating event's rule as this app keeps it: one RRULE, every day / week / month / year from its first date (INTERVAL 1,
+        // its own weekday or day), optionally UNTIL a day. Anything else (every 2 weeks, several weekdays, COUNT, extra or
+        // taken-out dates) is left to Google: Repeat stays null.
+        private static void ReadRule(JArray recurrence, GoogleEvent e)
+        {
+            var lines = recurrence.Select(Text).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+            if (lines.Count != 1 || !lines[0].StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase) ||
+                !DateTime.TryParseExact(e.Period, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime start)) return;
+            string repeat = null, until = null;
+            bool byDay = false, byMonthDay = false, byMonth = false;
+            string[] days = { "SU", "MO", "TU", "WE", "TH", "FR", "SA" };
+            foreach (string part in lines[0].Substring(6).Split(';'))
+            {
+                int eq = part.IndexOf('=');
+                if (eq <= 0) return;
+                string key = part.Substring(0, eq).Trim().ToUpperInvariant(), value = part.Substring(eq + 1).Trim().ToUpperInvariant();
+                switch (key)
+                {
+                    case "FREQ":
+                        repeat = value == "DAILY" ? RepeatRules.Daily : value == "WEEKLY" ? RepeatRules.Weekly : value == "MONTHLY" ? RepeatRules.Monthly : value == "YEARLY" ? RepeatRules.Yearly : null;
+                        if (repeat == null) return;
+                        break;
+                    case "INTERVAL": if (value != "1") return; break;
+                    case "WKST": break;
+                    case "BYDAY": if (value != days[(int)start.DayOfWeek]) return; byDay = true; break;
+                    case "BYMONTHDAY": if (value != start.Day.ToString(CultureInfo.InvariantCulture)) return; byMonthDay = true; break;
+                    case "BYMONTH": if (value != start.Month.ToString(CultureInfo.InvariantCulture)) return; byMonth = true; break;
+                    case "UNTIL":
+                        DateTime last;
+                        if (DateTime.TryParseExact(value, "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out last))
+                            last = DateTime.SpecifyKind(last, DateTimeKind.Utc).ToLocalTime();
+                        else if (!DateTime.TryParseExact(value.Length >= 8 ? value.Substring(0, 8) : value, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out last)) return;
+                        until = last.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                        break;
+                    default: return;
+                }
+            }
+            if (repeat == null) return;
+            // Each BY part only as it narrows nothing for its kind (MONTHLY;BYDAY=TH is every Thursday, YEARLY;BYMONTHDAY=19
+            // without its month is the 19th of every month, MONTHLY;BYMONTH=12 is December only): anything else is left to Google.
+            if (byDay && repeat != RepeatRules.Weekly) return;
+            if (byMonthDay && repeat != RepeatRules.Monthly && !(repeat == RepeatRules.Yearly && byMonth)) return;
+            if (byMonth && repeat != RepeatRules.Yearly) return;
+            e.Repeat = repeat;
+            e.RepeatUntil = until;
+        }
+
+        /// <summary>
+        /// The repeating Google event for a 반복 일정 rule: its first date's schedule (EventBody) with the RRULE, and the
+        /// calendar's time zone on a timed one (Google needs it to repeat a time).
+        /// </summary>
+        public static JObject RuleBody(ScheduleItem rule, string timeZone)
+        {
+            var body = EventBody(rule);
+            bool timed = false;
+            foreach (var side in new[] { "start", "end" })
+            {
+                var part = (JObject)body[side];
+                foreach (var empty in part.Properties().Where(p => p.Value.Type == JTokenType.Null).ToList()) empty.Remove();
+                if (part["dateTime"] != null) { timed = true; part["timeZone"] = timeZone; }
+            }
+            string freq = rule.Repeat == RepeatRules.Daily ? "DAILY" : rule.Repeat == RepeatRules.Weekly ? "WEEKLY" : rule.Repeat == RepeatRules.Monthly ? "MONTHLY" : "YEARLY";
+            string until = "";
+            if (DateTime.TryParseExact(rule.RepeatUntil, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime last))
+            {
+                // A timed rule's UNTIL is UTC (the last day's end here); an all-day one's is the date.
+                until = ";UNTIL=" + (timed
+                    ? new DateTimeOffset(last.AddDays(1).AddSeconds(-1), TimeZoneInfo.Local.GetUtcOffset(last.AddDays(1).AddSeconds(-1))).UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)
+                    : last.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
+            }
+            body["recurrence"] = new JArray("RRULE:FREQ=" + freq + until);
+            // A color taken away here is cleared there too.
+            ((JObject)((JObject)body["extendedProperties"])["private"])[ColorKey] = GoogleCalendarSync.ColorOf(rule) ?? "";
+            return body;
         }
 
         private static GoogleEvent TryParseEvent(JObject e)
@@ -1714,31 +2325,73 @@ namespace ScheduleWidget
         // What one sync reads, in the background (two list requests, whatever the ranges): everything from 30 days ago through
         // 8 weeks ahead with repeating events listed date by date, then the one-off events from a year ago to two years ahead
         // (repeating ones are left out there: a year of a daily meeting would be hundreds of dates).
-        // updatedSince: only what changed on Google since then (deleted ones come as "cancelled" and are skipped).
-        private Task<List<GoogleEvent>> ReadEventsAsync(DateTime today, DateTime? updatedSince) => Task.Run(async () =>
+        // updatedSince: only what changed on Google since then (deleted ones come as "cancelled": see EventRead).
+        // The repeating events themselves come from the second list (kept apart, for the 반복 일정 rules), and the calendar's
+        // time zone with either.
+        private sealed class EventRead
         {
+            public List<GoogleEvent> Events = new List<GoogleEvent>();
+            public List<GoogleEvent> Masters = new List<GoogleEvent>();
+            public string TimeZone;
+            // Deleted on Google (listed with showDeleted): whole events (a repeating one among them) and single dates of
+            // repeating events. Google keeps these for a while, so a sync after the deletion still sees them.
+            public HashSet<string> CancelledEvents = new HashSet<string>(StringComparer.Ordinal);
+            public List<CancelledDate> CancelledDates = new List<CancelledDate>();
+            // Every event Google listed and did not mark deleted (also a repeating event itself, or one this app could not
+            // read): one missing from a full read is gone there; one listed in any form is not.
+            public HashSet<string> Seen = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        private sealed class CancelledDate
+        {
+            public string Id, Master, Date;
+        }
+
+        private Task<EventRead> ReadEventsAsync(DateTime today, DateTime? updatedSince) => Task.Run(async () =>
+        {
+            var read = new EventRead();
             DateTime split = GoogleCalendarSync.RecurringEnd(today).AddDays(1);
-            List<GoogleEvent> events = await ListEventsAsync(GoogleCalendarSync.RecentStart(today), split, true, updatedSince).ConfigureAwait(false);
-            var seen = new HashSet<string>(events.Select(e => e.Id));
-            foreach (GoogleEvent e in await ListEventsAsync(GoogleCalendarSync.WindowStart(today), GoogleCalendarSync.WindowEnd(today), false, updatedSince).ConfigureAwait(false))
-                if (!e.Recurring && seen.Add(e.Id)) events.Add(e);
-            return events;
+            read.Events = await ListEventsAsync(GoogleCalendarSync.RecentStart(today), split, true, updatedSince, read).ConfigureAwait(false);
+            var seen = new HashSet<string>(read.Events.Select(e => e.Id));
+            foreach (GoogleEvent e in await ListEventsAsync(GoogleCalendarSync.WindowStart(today), GoogleCalendarSync.WindowEnd(today), false, updatedSince, read).ConfigureAwait(false))
+            {
+                if (!e.Recurring) { if (seen.Add(e.Id)) read.Events.Add(e); }
+                else if (e.IsMaster && read.Masters.All(m => m.Id != e.Id)) read.Masters.Add(e);
+            }
+            return read;
         });
 
-        private async Task<List<GoogleEvent>> ListEventsAsync(DateTime from, DateTime to, bool singleEvents, DateTime? updatedSince)
+        private async Task<List<GoogleEvent>> ListEventsAsync(DateTime from, DateTime to, bool singleEvents, DateTime? updatedSince, EventRead read = null)
         {
             var result = new List<GoogleEvent>();
             string pageToken = null;
             var seenPageTokens = new HashSet<string>(StringComparer.Ordinal);
             do
             {
-                string url = EventsUrl + "?singleEvents=" + (singleEvents ? "true" : "false") + "&maxResults=2500&eventTypes=default" +
+                string url = EventsUrl + "?singleEvents=" + (singleEvents ? "true" : "false") + "&maxResults=2500&eventTypes=default&showDeleted=true" +
                     "&timeMin=" + Uri.EscapeDataString(Rfc3339(from)) + "&timeMax=" + Uri.EscapeDataString(Rfc3339(to)) +
                     (updatedSince.HasValue ? "&updatedMin=" + Uri.EscapeDataString(Rfc3339(updatedSince.Value)) : "") +
                     (pageToken == null ? "" : "&pageToken=" + Uri.EscapeDataString(pageToken));
                 JObject page = await SendAsync(HttpMethod.Get, url, null, allowMissing: false).ConfigureAwait(false);
+                if (read != null && !string.IsNullOrWhiteSpace(Text(page["timeZone"]))) read.TimeZone = Text(page["timeZone"]).Trim();
                 foreach (JObject e in (page["items"] as JArray ?? new JArray()).OfType<JObject>())
                 {
+                    if (Text(e["status"]) == "cancelled")
+                    {
+                        string id = Text(e["id"]), master = Text(e["recurringEventId"]);
+                        if (read == null || string.IsNullOrEmpty(id)) continue;
+                        if (string.IsNullOrEmpty(master)) read.CancelledEvents.Add(id);
+                        else
+                        {
+                            string date = null;
+                            try { date = OriginalDateOf(e); }
+                            catch (Exception ex) when (ex is FormatException || ex is InvalidCastException || ex is ArgumentException || ex is OverflowException) { }
+                            if (date == null && GoogleCalendarSync.IsRecurringInstanceId(id, out DateTime day)) date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                            if (date != null) read.CancelledDates.Add(new CancelledDate { Id = id, Master = master, Date = date });
+                        }
+                        continue;
+                    }
+                    if (read != null && !string.IsNullOrEmpty(Text(e["id"]))) read.Seen.Add(Text(e["id"]));
                     try { var parsed = ParseEvent(e); if (parsed != null) result.Add(parsed); }
                     catch (Exception ex) when (ex is FormatException || ex is InvalidCastException || ex is ArgumentException || ex is OverflowException) { } // skip one odd event
                 }

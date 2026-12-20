@@ -860,6 +860,14 @@
                                     CalendarOpened="MiniDateInput_CalendarOpened" CalendarClosed="MiniDateInput_CalendarClosed"
                                     DateValidationError="MiniEndDateInput_DateValidationError" AutomationProperties.Name="미니 일정 종료 날짜"/>
                     </StackPanel>
+                    <!-- 반복: 반복 안 함 / 매주 / 매월 / 매년. -->
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,0,3">
+                        <TextBlock Text="반복" Style="{StaticResource AuxCaption}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="MiniRepeatCombo" Height="28" MinHeight="0" Width="100" Padding="10,0,8,0" FontSize="11"
+                                  Style="{StaticResource AuxComboBox}" SelectionChanged="MiniRepeatCombo_SelectionChanged"
+                                  DropDownOpened="MiniRepeatCombo_DropDownOpened" DropDownClosed="MiniRepeatCombo_DropDownClosed"
+                                  AutomationProperties.Name="미니 일정 반복"/>
+                    </StackPanel>
                     <TextBlock x:Name="MiniEditorMessage" TextWrapping="Wrap" Style="{StaticResource AuxCaption}"
                                Foreground="{DynamicResource AuxActionBrush}" FontSize="10" Margin="0,1,0,5"/>
                     </StackPanel>

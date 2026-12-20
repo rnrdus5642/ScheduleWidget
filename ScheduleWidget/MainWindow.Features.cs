@@ -820,7 +820,7 @@ namespace ScheduleWidget
             if (item == null || !appData.Schedules.Contains(item)) return;
             string color = PickColor(item.Color ?? appData.Appearance.CardColor);
             if (color == null) return;
-            ShowScheduleChangeResult(ScheduleChanges.Update(item, () => item.Color = color, () => SaveDataSafely(false)));
+            ShowScheduleChangeResult(ScheduleChanges.SetColor(appData, item, color, () => SaveDataSafely(false)));
             RefreshScheduleList();
         }
 
@@ -828,7 +828,7 @@ namespace ScheduleWidget
         {
             var item = GetScheduleItemFromContextMenu(sender);
             if (item == null) return;
-            ShowScheduleChangeResult(ScheduleChanges.Update(item, () => item.Color = null, () => SaveDataSafely(false)));
+            ShowScheduleChangeResult(ScheduleChanges.SetColor(appData, item, null, () => SaveDataSafely(false)));
             RefreshScheduleList();
         }
 

@@ -104,6 +104,7 @@ namespace ScheduleWidget
             int cellCount = ((leading + days + 6) / 7) * 7;
             var first = displayedMonth.AddDays(-leading);
             var last = first.AddDays(Math.Min(cellCount - 1, (DateTime.MaxValue.Date - first).Days));
+            MakeRepeatsThrough(last);
             var byDay = data.Schedules.Where(s => !s.IsMultiDay && s.Period != null).ToLookup(s => s.Period, StringComparer.Ordinal);
             var ranges = data.Schedules.Where(s => s.IsMultiDay && s.Overlaps(first, last)).ToList();
             monthRangeSegments = CalendarRangeLayout.Build(ranges, first, cellCount, 7);

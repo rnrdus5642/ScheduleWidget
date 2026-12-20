@@ -75,6 +75,7 @@ namespace ScheduleWidget
                 return;
 
             string dateStr = selectedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (!CheckRepeatLength(addRepeat, selectedDate, endPeriod)) return;
             var added = new ScheduleItem
             {
                 Title = TitleInput.Text.Trim(),
@@ -82,7 +83,7 @@ namespace ScheduleWidget
                 EndPeriod = endPeriod,
                 Time = normalizedTime
             };
-            if (!ScheduleChanges.Add(appData.Schedules, added, () => SaveDataSafely(false)))
+            if (ScheduleChanges.SaveEdited(appData, null, added, addRepeat, 1, () => SaveDataSafely(false)) == null)
             {
                 AddSaveError.Text = "저장하지 못했습니다. 입력 내용은 유지되니 다시 시도해 주세요.";
                 AddSaveError.Visibility = Visibility.Visible;
@@ -98,8 +99,67 @@ namespace ScheduleWidget
             AddTimeInput.IsEnabled = false;
             AddRangeToggle.IsChecked = false;
             AddEndPicker.SelectedDate = null;
+            SetAddRepeat(null);
 
             TitleInput.Focus();
+        }
+
+        // ---- 반복 (매주 · 매월 · 매년) ----
+        private string addRepeat, inlineEditRepeat;
+
+        // 반복 일정: the dates near now (and at least each rule's next one) are made; saved when any was.
+        private void MakeRepeats()
+        {
+            if (appData?.RepeatingSchedules == null || appData.RepeatingSchedules.Count == 0) return;
+            if (RepeatRules.Materialize(appData.Schedules, appData.RepeatingSchedules, DateTime.Today, trimFar: true)) SaveDataSafely(false);
+        }
+
+        private bool settingRepeat;
+
+        // The add row has no room for "반복 안 함": with nothing picked it shows "반복".
+        private void SetAddRepeat(string repeat)
+        {
+            addRepeat = RepeatRules.IsRule(repeat) ? repeat : null;
+            if (AddRepeatCombo == null) return;
+            settingRepeat = true;
+            try { MiniWindow.ShowRepeat(AddRepeatCombo, addRepeat, emptyForNone: true); }
+            finally { settingRepeat = false; }
+            AddRepeatPlaceholder.Visibility = addRepeat == null ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void AddRepeatCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            if (settingRepeat) return;
+            string picked = MiniWindow.PickedRepeat(AddRepeatCombo);
+            // 반복 안 함 goes back to the empty "반복" after the list closes.
+            if (picked == null && AddRepeatCombo.SelectedIndex >= 0)
+                Dispatcher.BeginInvoke(new Action(() => SetAddRepeat(addRepeat)), System.Windows.Threading.DispatcherPriority.Input);
+            addRepeat = picked;
+            AddRepeatPlaceholder.Visibility = picked == null && AddRepeatCombo.SelectedIndex < 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void SetInlineEditRepeat(string repeat)
+        {
+            inlineEditRepeat = RepeatRules.IsRule(repeat) ? repeat : null;
+            if (InlineEditRepeatCombo == null) return;
+            settingRepeat = true;
+            try { MiniWindow.ShowRepeat(InlineEditRepeatCombo, inlineEditRepeat); }
+            finally { settingRepeat = false; }
+        }
+
+        private void InlineEditRepeatCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            if (!settingRepeat) inlineEditRepeat = MiniWindow.PickedRepeat(InlineEditRepeatCombo);
+        }
+
+        // A 여러 날 schedule must end before its next date.
+        private bool CheckRepeatLength(string repeat, DateTime start, string endPeriod)
+        {
+            string error = RepeatRules.CheckLength(repeat, start, endPeriod);
+            if (error == null) return true;
+            if (rangeMessageOverride != null) rangeMessageOverride(error);
+            else AppDialog.Show(this, error, "반복 확인", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
         }
 
         private void AddTimeToggle_Changed(object sender, RoutedEventArgs e)
@@ -269,6 +329,7 @@ namespace ScheduleWidget
             InlineEditRangeToggle.IsChecked = item.IsMultiDay;
             InlineEditEndBox.IsEnabled = item.IsMultiDay;
             ShowEndText(InlineEditEndText, item.EndDate);
+            SetInlineEditRepeat(RepeatRules.RuleOf(appData.RepeatingSchedules, item)?.Repeat);
             _inlineEditLoading = false;
 
             InlineEditPanel.Visibility = Visibility.Visible;
@@ -435,13 +496,16 @@ namespace ScheduleWidget
                 return;
             }
 
-            if (!ScheduleChanges.Update(item, () =>
+            if (!CheckRepeatLength(inlineEditRepeat, selectedDate, endPeriod)) return;
+            var edited = new ScheduleItem
             {
-                item.Title = title;
-                item.Period = selectedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                item.EndPeriod = endPeriod;
-                item.Time = normalizedTime;
-            }, () => SaveDataSafely(false)))
+                Title = title, Period = selectedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), EndPeriod = endPeriod, Time = normalizedTime
+            };
+            // A date of a 반복 일정: this one or this and the later ones (a changed 반복 is always for the later ones).
+            var rule = RepeatRules.RuleOf(appData.RepeatingSchedules, item);
+            int scope = rule == null || rule.Repeat != inlineEditRepeat ? 1 : MiniWindow.AskRepeatEdit(this);
+            if (scope < 0) return;
+            if (ScheduleChanges.SaveEdited(appData, item, edited, inlineEditRepeat, scope, () => SaveDataSafely(false)) == null)
             {
                 InlineEditSaveError.Visibility = Visibility.Visible;
                 return;
@@ -475,6 +539,15 @@ namespace ScheduleWidget
                 int index = appData.Schedules.FindIndex(s => s.Id == item.Id);
                 if (index < 0) return;
 
+                if (item.IsRepeating && RepeatRules.RuleOf(appData.RepeatingSchedules, item) != null)
+                {
+                    // A date of a 반복 일정: which dates go is asked instead (this one, the later ones too, all).
+                    int scope = MiniWindow.AskRepeatDelete(this, appData, item);
+                    if (scope < 0) return;
+                    ShowScheduleChangeResult(ScheduleChanges.RemoveRepeating(appData, item, scope, () => SaveDataSafely(false)));
+                    RefreshScheduleList();
+                    return;
+                }
                 _pendingRemovalId = item.Id;
                 RemoveConfirmMessage.Text = RemoveConfirmText(item);
                 RemoveConfirmPanel.Visibility = Visibility.Visible;

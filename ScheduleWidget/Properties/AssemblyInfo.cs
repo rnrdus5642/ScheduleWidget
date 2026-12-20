@@ -49,6 +49,6 @@ using System.Windows;
 //      수정 버전
 //
 [assembly: AssemblyVersion("0.0.0.0")]
-[assembly: AssemblyFileVersion("2026.1213.1400")]
-[assembly: AssemblyInformationalVersion("2026.1213.1400")]
+[assembly: AssemblyFileVersion("2026.1220.1514")]
+[assembly: AssemblyInformationalVersion("2026.1220.1514")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ScheduleWidget.Checks")]

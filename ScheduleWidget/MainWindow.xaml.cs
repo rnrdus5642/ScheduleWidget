@@ -57,6 +57,8 @@ namespace ScheduleWidget
         public MainWindow()
         {
             InitializeComponent();
+            SetAddRepeat(null);
+            SetInlineEditRepeat(null);
             if (AppProfile.IsDemo)
             {
                 Title += " · 시연";
@@ -452,6 +454,7 @@ namespace ScheduleWidget
             UpdatePetCompanion();
 
             ApplyAppearance(appData.Appearance);
+            MakeRepeats();
             RefreshScheduleList();
             InitializeReminders();
 
@@ -878,6 +881,7 @@ namespace ScheduleWidget
             if (_addFormDate != default(DateTime) && _addFormDate != DateTime.Today && string.IsNullOrWhiteSpace(TitleInput.Text) &&
                 TryGetSelectedDate(out DateTime shown) && shown == _addFormDate)
                 ResetDateToToday();
+            MakeRepeats();
             RefreshScheduleList();
         }
 

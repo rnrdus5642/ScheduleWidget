@@ -411,18 +411,38 @@
                                 <!-- 여러 날: shows the 종료 날짜 row below (10/8 ~ 10/10). -->
                                 <CheckBox x:Name="AddRangeToggle"
                                           Content="여러 날"
-                                          Margin="12,0,0,0"
+                                          Margin="8,0,0,0"
                                           Foreground="{DynamicResource TextBrush}"
                                           VerticalAlignment="Center"
                                           ToolTip="여러 날 이어지는 일정 (종료 날짜 선택)"
                                           Checked="AddRangeToggle_Changed"
                                           Unchecked="AddRangeToggle_Changed"/>
+                                <!-- 반복: 반복 안 함 / 매주 / 매월 / 매년. Nothing picked (반복 안 함) shows "반복". -->
+                                <Grid Margin="6,0,0,0" VerticalAlignment="Center">
+                                    <ComboBox x:Name="AddRepeatCombo"
+                                              Height="26"
+                                              Width="56"
+                                              Padding="7,0,5,0"
+                                              FontSize="11"
+                                              Style="{StaticResource WidgetComboBox}"
+                                              ToolTip="반복"
+                                              AutomationProperties.Name="반복"
+                                              SelectionChanged="AddRepeatCombo_SelectionChanged"/>
+                                    <TextBlock x:Name="AddRepeatPlaceholder"
+                                               Text="반복"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource TextBrush}"
+                                               Margin="8,0,0,0"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"/>
+                                </Grid>
                             </StackPanel>
                             <TextBox x:Name="AddTimeInput"
                                      Grid.Column="1"
                                      Text="09:00"
-                                     Width="76"
+                                     Width="64"
                                      Height="32"
+                                     Padding="6,0"
                                      MaxLength="5"
                                      IsEnabled="False"
                                      Style="{StaticResource WidgetTextBox}"
@@ -1126,6 +1146,21 @@
                                     </Grid>
                                 </Border>
                             </Grid>
+                            <!-- 반복: 반복 안 함 / 매주 / 매월 / 매년. -->
+                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                <TextBlock Text="반복"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="1,0,10,0"/>
+                                <ComboBox x:Name="InlineEditRepeatCombo"
+                                          Height="28"
+                                          Width="104"
+                                          Padding="10,0,8,0"
+                                          FontSize="12"
+                                          Style="{StaticResource WidgetComboBox}"
+                                          AutomationProperties.Name="반복"
+                                          SelectionChanged="InlineEditRepeatCombo_SelectionChanged"/>
+                            </StackPanel>
                             <TextBlock Text="시간"
                                        Foreground="{DynamicResource SubTextBrush}"
                                        FontSize="10"

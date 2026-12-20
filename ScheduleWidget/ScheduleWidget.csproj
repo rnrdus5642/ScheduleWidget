@@ -91,6 +91,7 @@
     <Compile Include="Services\RenderRecovery.cs" />
     <Compile Include="Services\DataManager.cs" />
     <Compile Include="Services\ScheduleChanges.cs" />
+    <Compile Include="Services\RepeatRules.cs" />
     <Compile Include="Services\IAppDataStore.cs" />
     <Compile Include="Services\SettingsContentLease.cs" />
     <Compile Include="Services\NativeMethods.cs" />

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -32,16 +33,46 @@ namespace ScheduleWidget
             }
         }
 
-        private static MessageBoxResult Build(Window owner, string message, string title, MessageBoxButton buttons, MessageBoxImage image)
+        /// <summary>Checks only: answers <see cref="Choose"/> instead of the window (the choices → the index picked, -1 = 취소).</summary>
+        internal static Func<string[], int> ChooseOverride { get; set; }
+
+        /// <summary>
+        /// A question with its own answers (반복 일정: 이 일정만 / 이후 모든 일정 …), plus 취소 first. Returns the index of the
+        /// answer picked, or -1 (취소, Esc, closed). The last answer is the main one (Enter).
+        /// </summary>
+        public static int Choose(Window owner, string message, string title, params string[] choices) =>
+            ChooseWith(owner, message, title, choices.Length - 1, choices);
+
+        /// <summary>
+        /// <see cref="Choose"/> with the main answer (Enter, focused) given: the safe one where the others reach further
+        /// (반복 일정 삭제: 이 일정만, never 모든 반복 일정).
+        /// </summary>
+        public static int ChooseWith(Window owner, string message, string title, int main, params string[] choices)
         {
-            MessageBoxResult safe = buttons == MessageBoxButton.OK ? MessageBoxResult.OK
+            if (ChooseOverride != null) return ChooseOverride(choices);
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher != null && !dispatcher.CheckAccess())
+                return dispatcher.Invoke(() => ChooseWith(owner, message, title, main, choices));
+            var actions = new List<(string, MessageBoxResult, bool)> { ("취소", MessageBoxResult.Cancel, false) };
+            for (int i = 0; i < choices.Length; i++) actions.Add((choices[i], (MessageBoxResult)(100 + i), i == main));
+            MessageBoxResult picked;
+            try { picked = Build(owner, message ?? "", title ?? "", MessageBoxButton.OKCancel, MessageBoxImage.Question, actions, choices.Length > 2 ? 520 : 420); }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception) { return -1; }
+            int index = (int)picked - 100;
+            return index >= 0 && index < choices.Length ? index : -1;
+        }
+
+        private static MessageBoxResult Build(Window owner, string message, string title, MessageBoxButton buttons, MessageBoxImage image,
+            IList<(string, MessageBoxResult, bool)> custom = null, double width = 420)
+        {
+            MessageBoxResult safe = custom != null ? MessageBoxResult.Cancel : buttons == MessageBoxButton.OK ? MessageBoxResult.OK
                 : buttons == MessageBoxButton.YesNo ? MessageBoxResult.No : MessageBoxResult.Cancel;
             MessageBoxResult result = safe;
 
             var window = new Window
             {
                 Title = title.Length == 0 ? "ScheduleWidget" : title,
-                Width = 420, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+                Width = width, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
                 FontFamily = new FontFamily("Segoe UI, Malgun Gothic"), FontSize = 13,
                 Language = System.Windows.Markup.XmlLanguage.GetLanguage("ko-KR"), UseLayoutRounding = true
             };
@@ -71,9 +102,9 @@ namespace ScheduleWidget
             // Actions, main one last (right), as in the update window.
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             Button first = null;
-            foreach (var (label, value, main) in Actions(buttons))
+            foreach (var (label, value, main) in custom ?? Actions(buttons).ToList())
             {
-                var button = new Button { Content = label, MinWidth = 88, Height = 40, Margin = new Thickness(8, 0, 0, 0),
+                var button = new Button { Content = label, MinWidth = 88, Padding = new Thickness(12, 0, 12, 0), Height = 40, Margin = new Thickness(8, 0, 0, 0),
                     IsDefault = main, IsCancel = value == safe && buttons != MessageBoxButton.OK };
                 if (window.TryFindResource(main ? "AuxPrimaryButton" : "AuxUtilityButton") is Style style) button.Style = style;
                 if (!main) button.Resources["AuxButtonCorners"] = new CornerRadius(8);

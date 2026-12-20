@@ -61,6 +61,7 @@ namespace ScheduleWidget
             this.player = player;
             this.settings = settings;
             InitializeComponent();
+            SetMiniRepeat(null);
             if (companion)
             {
                 // Pets only, around the TODO window: no calendar or music bar; empty areas stay click-through.
@@ -225,6 +226,21 @@ namespace ScheduleWidget
         // refreshed a second time here.
         private int refreshCount;
 
+        private bool repeatSavePending;
+
+        // 반복 일정: the dates of the page about to be drawn are made first (saved right after, outside this refresh).
+        internal void MakeRepeatsThrough(DateTime last)
+        {
+            if (data?.RepeatingSchedules == null || data.RepeatingSchedules.Count == 0) return;
+            if (!RepeatRules.Materialize(data.Schedules, data.RepeatingSchedules, DateTime.Today, last) || repeatSavePending) return;
+            repeatSavePending = true;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                repeatSavePending = false;
+                if (!closed) changed?.Invoke();
+            }), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
         public void Refresh()
         {
             if (closed || WeekDays == null) return;
@@ -249,6 +265,7 @@ namespace ScheduleWidget
             // The ↺ beside the style drop-down: only when today is not on this page.
             double fromStart = (DateTime.Today - weekStart).TotalDays;
             TodayButton.IsEnabled = fromStart < 0 || fromStart >= count;
+            MakeRepeatsThrough(end);
             // One pass over the schedules for the whole range instead of one pass per day.
             var byDay = data.Schedules.Where(s => s.Period != null && !s.IsMultiDay).ToLookup(s => s.Period, StringComparer.Ordinal);
             // Multi-day schedules get a single spanning bar, while day details retain the complete list.

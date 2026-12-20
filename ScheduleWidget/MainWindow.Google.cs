@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -110,6 +111,14 @@ namespace ScheduleWidget
                     hash = hash * 1000003 + (s.IsCompleted ? 1 : 2);
                     hash = hash * 1000003 + (GoogleCalendarSync.ColorOf(s)?.GetHashCode() ?? 0); // the color goes to Google too
                 }
+                // 반복 일정 rules go up as repeating events.
+                foreach (var r in appData.RepeatingSchedules ?? new List<ScheduleItem>())
+                {
+                    hash = hash * 1000003 + r.Id.GetHashCode();
+                    hash = hash * 1000003 + GoogleCalendarSync.RuleHash(r).GetHashCode();
+                    hash = hash * 1000003 + (GoogleCalendarSync.ColorOf(r)?.GetHashCode() ?? 0);
+                    hash = hash * 1000003 + (r.RepeatSkips == null ? 0 : string.Join(",", r.RepeatSkips).GetHashCode());
+                }
                 return hash;
             }
         }
@@ -160,7 +169,7 @@ namespace ScheduleWidget
                         // while it runs (a window move) is compared with that, so only a real edit starts another sync.
                         Action ownChanges = () => googleLastSignature = ScheduleSignature();
                         ownChanges();
-                        GoogleSyncResult result = await googleCalendar.SyncAsync(GoogleSettings, appData.Schedules, ownChanges);
+                        GoogleSyncResult result = await googleCalendar.SyncAsync(GoogleSettings, appData.Schedules, ownChanges, appData.RepeatingSchedules);
                         if (closingApp || generation != googleWorkGeneration) return false;
                         googleLastError = null;
                         more = result.More;
@@ -242,7 +251,7 @@ namespace ScheduleWidget
                 return;
             }
             bool switching = KnownAccount(owner);
-            int moving = switching ? TakeCalendarFromAccount() : appData.Schedules.Count(s => GoogleCalendarSync.Pending(s, DateTime.Today));
+            int moving = switching ? TakeCalendarFromAccount() : PendingForGoogle();
             settings.CalendarAccount = settings.Account;
             SaveGoogleSyncResult();
             if (switching) RefreshScheduleList();
@@ -258,9 +267,38 @@ namespace ScheduleWidget
         private int TakeCalendarFromAccount()
         {
             BackupBeforeAccountSwitch();
+            // 반복 일정: a rule already on the old calendar goes with its dates (one edited and not sent yet stays as a single
+            // schedule); any other rule goes up to the new calendar, its dates made fresh.
+            var rules = appData.RepeatingSchedules;
+            foreach (var rule in rules.Where(GoogleCalendarSync.RuleOnCalendar).ToList())
+            {
+                rules.Remove(rule);
+                foreach (var date in appData.Schedules.Where(s => s.SeriesId == rule.Id).ToList())
+                {
+                    // Edited here (완료 too) and not sent yet, linked or not: kept as a single schedule, it goes up to the new calendar.
+                    if (date.GoogleSyncedHash == null || GoogleCalendarSync.Changed(date)) { date.SeriesId = null; date.SeriesDate = null; }
+                    else appData.Schedules.Remove(date);
+                }
+            }
+            foreach (var rule in rules)
+            {
+                rule.GoogleEventId = null;
+                rule.GoogleSyncedHash = null;
+                rule.GoogleSyncedColor = null;
+                rule.GoogleSyncedPeriod = null;
+                rule.GoogleRefusedHash = null;
+            }
+            foreach (var date in appData.Schedules.Where(s => s.SeriesId.HasValue))
+            {
+                // One edited here (완료 too) and not sent yet keeps that edit: it links to the new calendar's date and goes up.
+                if (date.GoogleSyncedHash != null && !GoogleCalendarSync.Changed(date)) RepeatRules.Fresh(date);
+                else { date.GoogleEventId = null; date.GoogleSyncedHash = null; date.GoogleSyncedPeriod = null; date.GoogleEndMinutes = null; }
+            }
+            GoogleSettings.SyncedSeriesIds?.Clear();
             appData.Schedules.RemoveAll(GoogleCalendarSync.OnCalendar);
             foreach (var item in appData.Schedules)
             {
+                if (item.SeriesId.HasValue) continue; // made fresh above: they link to the new calendar's dates of their rule
                 item.GoogleEventId = null;
                 item.GoogleSyncedHash = null;
                 item.GoogleSyncedColor = null;
@@ -274,8 +312,14 @@ namespace ScheduleWidget
             settings.HiddenEvents?.Clear();
             settings.OwnershipVersion = 1; // nothing linked by an older version is left to sort out
             settings.ReadStartedUtc = null; // the new calendar is read in full, its past year too
-            return appData.Schedules.Count(s => GoogleCalendarSync.Pending(s, DateTime.Today));
+            return PendingForGoogle();
         }
+
+        // What waits to go up to Google: schedules and 반복 일정 rules.
+        private int PendingForGoogle() =>
+            appData.Schedules.Count(s => GoogleCalendarSync.Pending(s, DateTime.Today)) +
+            (appData.RepeatingSchedules ?? new List<ScheduleItem>()).Count(GoogleCalendarSync.PendingRule) +
+            GoogleCalendarSync.UnsentSkips(GoogleSettings, appData.RepeatingSchedules, appData.Schedules);
 
         private void BackupBeforeAccountSwitch()
         {
@@ -301,7 +345,7 @@ namespace ScheduleWidget
                 Task deadline = Task.Delay(TimeSpan.FromSeconds(45));
                 for (int round = 0; round < 10 && !closingApp && !deadline.IsCompleted; round++)
                 {
-                    if (!appData.Schedules.Any(s => GoogleCalendarSync.Pending(s, DateTime.Today))) break;
+                    if (PendingForGoogle() == 0) break;
                     if (GoogleSyncRetryPolicy.QuotaDeadline(GoogleSettings) > DateTime.UtcNow) break;
                     while (googleSyncing && !deadline.IsCompleted) await Task.WhenAny(Task.Delay(200), deadline);
                     if (deadline.IsCompleted || !GoogleCalendarOn) break;
@@ -314,7 +358,7 @@ namespace ScheduleWidget
                 googleFinishing = false;
                 if (!closingApp) UpdateGoogleUi();
             }
-            return appData.Schedules.Count(s => GoogleCalendarSync.Pending(s, DateTime.Today));
+            return PendingForGoogle();
         }
 
         // A notice, not a dialog: shown in 설정 (under the account or the calendar switch) and in the tray.

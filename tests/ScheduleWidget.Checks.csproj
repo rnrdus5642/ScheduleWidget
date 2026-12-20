@@ -48,6 +48,7 @@
     <Compile Include="GooglePetRetryChecks.cs" />
     <Compile Include="GoogleQuotaChecks.cs" />
     <Compile Include="GoogleAccountSwitchChecks.cs" />
+    <Compile Include="RepeatChecks.cs" />
     <Compile Include="HardeningChecks.cs" />
     <Compile Include="CalendarModeChecks.cs" />
     <Compile Include="CalendarPetModeChecks.cs" />

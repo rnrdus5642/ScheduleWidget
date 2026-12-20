@@ -28,6 +28,9 @@ namespace ScheduleWidget
     {
         public WindowStateData WindowState { get; set; } = new WindowStateData();
         public List<ScheduleItem> Schedules { get; set; } = new List<ScheduleItem>();
+        // 반복 일정의 규칙(매주·매월·매년): 여기 있는 항목은 목록·달력에 직접 보이지 않고, 날짜마다 Schedules에 일정이 만들어집니다
+        // (RepeatRules.Materialize). 각 항목의 Id가 그 일정들의 SeriesId입니다. 구글에는 반복 일정 하나로 올라갑니다.
+        public List<ScheduleItem> RepeatingSchedules { get; set; } = new List<ScheduleItem>();
         public AppearanceSettings Appearance { get; set; } = new AppearanceSettings();
         public bool StartupEnabled { get; set; } = true;
         public CommunicationSettings Communication { get; set; } = new CommunicationSettings();
@@ -158,6 +161,23 @@ namespace ScheduleWidget
         // What the schedule looked like when Google last refused it (a 400 / 403 for that one event): not sent again until
         // it is edited here, so one odd event never stops the others from syncing.
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string GoogleRefusedHash { get; set; }
+
+        // ---- 반복 일정 ----
+        // Only on a rule in AppData.RepeatingSchedules: "weekly" / "monthly" / "yearly" (RepeatRules), the last day it may
+        // fall on (null: no end), and the dates taken out one by one (삭제 → 이 일정만).
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string Repeat { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string RepeatUntil { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public List<string> RepeatSkips { get; set; }
+        // A rule brought from Google Calendar: its dates are made from this day on only (its past dates stay on Google; made
+        // here they would be a year of unfinished schedules).
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string RepeatMadeFrom { get; set; }
+        // Only on one date of a repeating schedule (in Schedules): its rule's Id and the date the rule gave it ("yyyy-MM-dd",
+        // kept when this one date is moved).
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public Guid? SeriesId { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string SeriesDate { get; set; }
+
+        [JsonIgnore]
+        public bool IsRepeating => SeriesId.HasValue;
 
         [JsonIgnore]
         public bool HasCustomColor => FeatureRules.IsColor(Color);
@@ -341,7 +361,8 @@ namespace ScheduleWidget
                 if (DateTime.TryParseExact(Period, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime date))
                     return date.ToString("MM.dd (ddd)", Korean) +
                         (FeatureRules.TryScheduleTime(Time, out string time) ? " " + time : string.Empty) +
-                        (EndDate.HasValue ? " ~ " + EndDate.Value.ToString(EndDate.Value.Year != date.Year ? "yyyy.MM.dd (ddd)" : "MM.dd (ddd)", Korean) : string.Empty);
+                        (EndDate.HasValue ? " ~ " + EndDate.Value.ToString(EndDate.Value.Year != date.Year ? "yyyy.MM.dd (ddd)" : "MM.dd (ddd)", Korean) : string.Empty) +
+                        (IsRepeating ? " · 반복" : string.Empty);
                 return string.Empty;
             }
         }

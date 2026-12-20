@@ -513,6 +513,36 @@ namespace ScheduleWidget
                 while (!usedScheduleIds.Add(item.Id));
             }
 
+            // 반복 일정 rules: a usable rule (known kind, a first date) with an id of its own; its dates (SeriesId) keep pointing
+            // at it. A date whose rule is missing becomes a single schedule (RepeatRules.Materialize).
+            if (data.RepeatingSchedules == null) data.RepeatingSchedules = new List<ScheduleItem>();
+            data.RepeatingSchedules.RemoveAll(rule => rule == null || !RepeatRules.IsRule(rule.Repeat) ||
+                !DateTime.TryParseExact(rule.Period, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
+            var usedRuleIds = new HashSet<Guid>();
+            foreach (ScheduleItem rule in data.RepeatingSchedules)
+            {
+                rule.EndPeriod = ScheduleItem.NormalizeEndPeriod(rule.Period, rule.EndPeriod);
+                rule.Time = FeatureRules.TryScheduleTime(rule.Time, out string time) ? time : null;
+                if (!FeatureRules.IsColor(rule.Color)) rule.Color = null;
+                if (!DateTime.TryParseExact(rule.RepeatUntil, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) rule.RepeatUntil = null;
+                rule.RepeatSkips?.RemoveAll(skip => !DateTime.TryParseExact(skip, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
+                rule.IsCompleted = false;
+                rule.SeriesId = null;
+                rule.SeriesDate = null;
+                if (rule.Id == Guid.Empty || usedScheduleIds.Contains(rule.Id) || !usedRuleIds.Add(rule.Id))
+                {
+                    Guid old = rule.Id;
+                    do rule.Id = Guid.NewGuid(); while (usedScheduleIds.Contains(rule.Id) || !usedRuleIds.Add(rule.Id));
+                    // A second rule with the same id (a damaged file): its dates stay with the first one.
+                    if (old == Guid.Empty) continue;
+                }
+            }
+            foreach (ScheduleItem item in data.Schedules)
+            {
+                item.Repeat = null; item.RepeatUntil = null; item.RepeatSkips = null; // only rules carry these
+                if (!item.SeriesId.HasValue) item.SeriesDate = null;
+            }
+
             if (!IsFinite(data.WindowState.Left)) data.WindowState.Left = 0;
             if (!IsFinite(data.WindowState.Top)) data.WindowState.Top = 0;
             if (!IsFinite(data.WindowState.Width) || data.WindowState.Width < 0)

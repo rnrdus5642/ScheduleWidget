@@ -50,6 +50,7 @@ namespace ScheduleWidget
             public string Title { get; set; }
             public string Range { get; set; }     // "10.8~10.10" for a schedule over several days, else null
             public string Color { get; set; }
+            public string Repeat { get; set; }    // "매주" for a date of a 반복 일정 (listed once: its nearest date), else null
         }
 
         public sealed class UpcomingDay
@@ -107,24 +108,43 @@ namespace ScheduleWidget
         /// fall in those days, the first later date's — and how many more future ones there are.
         /// </summary>
         internal static UpcomingSummary BuildUpcomingSummary(IEnumerable<ScheduleItem> schedules, DateTime from, DateTime today,
-            int maxItems = UpcomingMaxItems, int maxDays = UpcomingMaxDays)
-            => BuildSchedulePreviewSummary(schedules, from, today, false, maxItems, maxDays);
+            int maxItems = UpcomingMaxItems, int maxDays = UpcomingMaxDays, IEnumerable<ScheduleItem> rules = null)
+            => BuildSchedulePreviewSummary(schedules, from, today, false, maxItems, maxDays, rules);
 
         internal static UpcomingSummary BuildPreviousSummary(IEnumerable<ScheduleItem> schedules, DateTime through, DateTime today,
-            int maxItems = UpcomingMaxItems, int maxDays = UpcomingMaxDays)
-            => BuildSchedulePreviewSummary(schedules, through, today, true, maxItems, maxDays);
+            int maxItems = UpcomingMaxItems, int maxDays = UpcomingMaxDays, IEnumerable<ScheduleItem> rules = null)
+            => BuildSchedulePreviewSummary(schedules, through, today, true, maxItems, maxDays, rules);
 
+        // A 반복 일정 is listed once: its nearest date ahead (› ) or its latest one before (‹), with its kind ("매주"). Ahead, a
+        // rule whose next date is not made yet (a yearly one months away) is still listed, with that date as its rule gives it.
         private static UpcomingSummary BuildSchedulePreviewSummary(IEnumerable<ScheduleItem> schedules, DateTime from, DateTime today,
-            bool previous, int maxItems, int maxDays)
+            bool previous, int maxItems, int maxDays, IEnumerable<ScheduleItem> rules = null)
         {
             from = from.Date;
             var summary = new UpcomingSummary { From = from, IsPrevious = previous };
-            var all = (schedules ?? Enumerable.Empty<ScheduleItem>()).Where(s => s != null)
-                .Select(s => new { Item = s, Start = s.StartDate ?? UpcomingParse(s.Period) })
+            var ruleList = (rules ?? Enumerable.Empty<ScheduleItem>()).Where(r => r != null).ToList();
+            var source = (schedules ?? Enumerable.Empty<ScheduleItem>()).Where(s => s != null).ToList();
+            if (!previous)
+                foreach (var rule in ruleList)
+                {
+                    if (source.Any(s => s.SeriesId == rule.Id && !s.IsCompleted && (s.StartDate ?? UpcomingParse(s.Period)) >= from)) continue;
+                    int looked = 0;
+                    foreach (DateTime day in RepeatRules.Dates(rule, from, from.Year > 9989 ? DateTime.MaxValue.Date : from.AddYears(10)))
+                    {
+                        if (++looked > 400) break;
+                        string date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                        if (source.Any(s => s.SeriesId == rule.Id && s.SeriesDate == date)) continue; // that date is here (done, moved)
+                        source.Add(RepeatRules.Occurrence(rule, day));
+                        break;
+                    }
+                }
+            var all = source.Select(s => new { Item = s, Start = s.StartDate ?? UpcomingParse(s.Period) })
                 .Where(x => x.Start.HasValue).ToList();
             var pending = all.Where(x => !x.Item.IsCompleted && (previous ? x.Start.Value <= from : x.Start.Value >= from));
             var ordered = previous ? pending.OrderByDescending(x => x.Start.Value) : pending.OrderBy(x => x.Start.Value);
-            var future = ordered.ThenBy(x => string.IsNullOrWhiteSpace(x.Item.Time) ? "99:99" : x.Item.Time, StringComparer.Ordinal).ToList();
+            var series = new HashSet<Guid>();
+            var future = ordered.ThenBy(x => string.IsNullOrWhiteSpace(x.Item.Time) ? "99:99" : x.Item.Time, StringComparer.Ordinal)
+                .Where(x => !x.Item.SeriesId.HasValue || series.Add(x.Item.SeriesId.Value)).ToList();
             if (future.Count == 0) return summary;
             int days = Math.Max(1, maxDays);
             int availableDays = previous ? (from - DateTime.MinValue.Date).Days : (DateTime.MaxValue.Date - from).Days;
@@ -165,7 +185,8 @@ namespace ScheduleWidget
                     {
                         Item = s, Time = time, Title = string.IsNullOrWhiteSpace(s.Title) ? "(제목 없음)" : s.Title.Trim(),
                         Range = end.HasValue && end.Value > date ? date.ToString("M.d", CultureInfo.InvariantCulture) + "~" + end.Value.ToString("M.d", CultureInfo.InvariantCulture) : null,
-                        Color = shownColors.TryGetValue(s, out string color) ? color : allColors.TryGetValue(s, out color) ? color : BlockPalette[0]
+                        Color = shownColors.TryGetValue(s, out string color) ? color : allColors.TryGetValue(s, out color) ? color : BlockPalette[0],
+                        Repeat = s.SeriesId.HasValue ? RepeatRules.ShortLabelOrNull(ruleList.FirstOrDefault(r => r.Id == s.SeriesId.Value)?.Repeat) : null
                     });
                 }
                 summary.Days.Add(day);
@@ -291,8 +312,9 @@ namespace ScheduleWidget
             if (upcomingPrevious && first == DateTime.MinValue.Date || !upcomingPrevious && pageDays > available)
                 return new UpcomingSummary { From = upcomingPrevious ? first : DateTime.MaxValue.Date, IsPrevious = upcomingPrevious };
             DateTime boundary = upcomingPrevious ? first.AddDays(-1) : first.AddDays(pageDays);
+            if (!upcomingPrevious && boundary <= DateTime.MaxValue.Date.AddDays(-62)) MakeRepeatsThrough(boundary.AddDays(62));
             return BuildSchedulePreviewSummary(data.Schedules, boundary, DateTime.Today, upcomingPrevious,
-                expanded ? int.MaxValue : UpcomingMaxItems, expanded ? UpcomingExpandedDays : UpcomingMaxDays);
+                expanded ? int.MaxValue : UpcomingMaxItems, expanded ? UpcomingExpandedDays : UpcomingMaxDays, data.RepeatingSchedules);
         }
 
         private void FillCurrentUpcomingPreview()
@@ -319,6 +341,9 @@ namespace ScheduleWidget
             upcomingKeyboard = false;
             CloseUpcomingPreview();
             var current = selected == null ? null : data.Schedules.FirstOrDefault(s => s.Id == selected.Id);
+            // A 반복 일정's date not made yet (listed from its rule): its page makes it.
+            if (current == null && selected?.SeriesId != null && data.RepeatingSchedules != null &&
+                data.RepeatingSchedules.Any(r => r.Id == selected.SeriesId.Value)) current = selected;
             DateTime? date = current?.StartDate ?? UpcomingParse(current?.Period);
             if (current == null || current.IsCompleted || !date.HasValue) return;
             ShowRangeFrom(date.Value);
@@ -420,7 +445,14 @@ namespace ScheduleWidget
                         row.Children.Add(time);
                     }
                     var text = new StackPanel();
-                    text.Children.Add(UpcomingText(line.Title, 12, "AuxInkBrush", FontWeights.Normal));
+                    var titleBlock = UpcomingText(line.Title, 12, "AuxInkBrush", FontWeights.Normal);
+                    if (line.Repeat != null)
+                    {
+                        var kind = new System.Windows.Documents.Run(" · " + line.Repeat) { FontSize = 10.5 };
+                        kind.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "AuxMutedBrush");
+                        titleBlock.Inlines.Add(kind);
+                    }
+                    text.Children.Add(titleBlock);
                     if (line.Range != null) text.Children.Add(UpcomingText(line.Range, 10, "AuxMutedBrush", FontWeights.Normal));
                     Grid.SetColumn(text, 2);
                     row.Children.Add(text);

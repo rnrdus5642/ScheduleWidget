@@ -67,6 +67,68 @@ namespace ScheduleWidget
             return deletes ? "구글 캘린더 연동을 다시 켜면 구글에서도 삭제됩니다." : null;
         }
 
+        // ---- 반복 일정 (shared with the TODO window) ----
+
+        /// <summary>Which dates of a 반복 일정 an edit is for: 0 = 이 일정만, 1 = 이 일정 및 이후 일정, -1 = 취소.</summary>
+        internal static int AskRepeatEdit(Window owner) =>
+            AppDialog.ChooseWith(owner, "반복 일정을 수정합니다. 어느 일정에 적용할까요?", "반복 일정 수정", 0, "이 일정만", "이 일정 및 이후 일정");
+
+        /// <summary>Which dates of a 반복 일정 go: 0 = 이 일정만, 1 = 이 일정 및 이후 일정, 2 = 모든 반복 일정, -1 = 취소.</summary>
+        internal static int AskRepeatDelete(Window owner, AppData data, ScheduleItem item)
+        {
+            var rule = RepeatRules.RuleOf(data.RepeatingSchedules, item);
+            string text = "‘" + item.Title + "’은(는) 반복 일정입니다 (" + RepeatRules.Describe(rule) + "). 어느 일정을 삭제할까요?";
+            string note = RepeatDeleteNote(data.GoogleCalendar, rule);
+            if (note != null) text += Environment.NewLine + note;
+            return AppDialog.ChooseWith(owner, text, "반복 일정 삭제", 0, "이 일정만", "이 일정 및 이후 일정", "모든 반복 일정");
+        }
+
+        /// <summary>What deleting dates of a rule linked to Google does there (null when it is not linked).</summary>
+        internal static string RepeatDeleteNote(GoogleCalendarSettings settings, ScheduleItem rule)
+        {
+            if (rule == null || settings == null || string.IsNullOrEmpty(rule.GoogleEventId)) return null;
+            return settings.Enabled ? "구글 캘린더에서도 삭제됩니다." : "구글 캘린더 연동을 다시 켜면 구글에서도 삭제됩니다.";
+        }
+
+        private bool IsRuleDate(ScheduleItem item) => item != null && item.IsRepeating && RepeatRules.RuleOf(data.RepeatingSchedules, item) != null;
+
+        private string miniRepeat;
+
+        private static readonly string[] RepeatChoices = { null, RepeatRules.Daily, RepeatRules.Weekly, RepeatRules.Monthly, RepeatRules.Yearly };
+
+        /// <summary>Fills a 반복 list (반복 안 함 / 매주 / 매월 / 매년) once and selects <paramref name="repeat"/>.</summary>
+        internal static void ShowRepeat(ComboBox box, string repeat, bool emptyForNone = false)
+        {
+            if (box.Items.Count == 0)
+                foreach (string choice in RepeatChoices)
+                    box.Items.Add(new ComboBoxItem { Content = RepeatRules.ShortLabel(choice), Tag = choice });
+            int index = Array.IndexOf(RepeatChoices, RepeatRules.IsRule(repeat) ? repeat : null);
+            box.SelectedIndex = emptyForNone && index == 0 ? -1 : index;
+        }
+
+        internal static string PickedRepeat(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string;
+
+        private bool settingMiniRepeat;
+
+        private void SetMiniRepeat(string repeat)
+        {
+            miniRepeat = RepeatRules.IsRule(repeat) ? repeat : null;
+            if (MiniRepeatCombo == null) return;
+            settingMiniRepeat = true;
+            try { ShowRepeat(MiniRepeatCombo, miniRepeat); }
+            finally { settingMiniRepeat = false; }
+        }
+
+        private void MiniRepeatCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!settingMiniRepeat) miniRepeat = PickedRepeat(MiniRepeatCombo);
+        }
+
+        // The list opens in its own popup: the day popup stays open while it does.
+        private void MiniRepeatCombo_DropDownOpened(object sender, EventArgs e) => DayPopup.StaysOpen = true;
+
+        private void MiniRepeatCombo_DropDownClosed(object sender, EventArgs e) => DayPopup.StaysOpen = dayPopupDragPointer.HasValue;
+
         // Under a 삭제 button waiting for its second press: the Google note for that schedule (hidden when there is none).
         private void ShowDeleteNote(TextBlock note, ScheduleItem item)
         {
@@ -145,7 +207,7 @@ namespace ScheduleWidget
             BlockPopup.IsOpen = false;
             var item = blockItem;
             if (item == null || !data.Schedules.Contains(item)) return;
-            SaveBlockChange(save => ScheduleChanges.Update(item, () => item.Color = null, save));
+            SaveBlockChange(save => ScheduleChanges.SetColor(data, item, null, save));
         }
 
         private void BlockMessage_Click(object sender, RoutedEventArgs e)
@@ -161,6 +223,15 @@ namespace ScheduleWidget
             e.Handled = true;
             var item = blockItem;
             if (item == null || !data.Schedules.Contains(item)) { BlockPopup.IsOpen = false; return; }
+            if (IsRuleDate(item))
+            {
+                BlockPopup.IsOpen = false;
+                int scope = AskRepeatDelete(this, data, item);
+                if (scope < 0 || !SaveBlockChange(save => ScheduleChanges.RemoveRepeating(data, item, scope, save))) return;
+                if (miniEditId == item.Id) { miniEditId = null; MiniEditorPanel.Visibility = Visibility.Collapsed; }
+                blockItem = null;
+                return;
+            }
             if (!Equals(BlockDelete.Tag, "armed"))
             {
                 BlockDelete.Tag = "armed";
@@ -237,6 +308,19 @@ namespace ScheduleWidget
             var item = button?.DataContext as ScheduleItem;
             if (item == null || !data.Schedules.Contains(item)) return;
             e.Handled = true;
+            if (IsRuleDate(item))
+            {
+                // A date of a 반복 일정: which dates go is asked (the bubble stays open behind the question).
+                bool stays = DayPopup.StaysOpen;
+                DayPopup.StaysOpen = true;
+                int scope;
+                try { scope = AskRepeatDelete(this, data, item); }
+                finally { DayPopup.StaysOpen = stays; }
+                if (scope < 0) return;
+                if (!CommitDayChange(save => ScheduleChanges.RemoveRepeating(data, item, scope, save), "‘" + item.Title + "’ 일정을 삭제했습니다.")) return;
+                if (miniEditId == item.Id) { miniEditId = null; MiniEditorPanel.Visibility = Visibility.Collapsed; }
+                return;
+            }
             if (!Equals(button.Tag, "armed"))
             {
                 button.Tag = "armed";
@@ -290,6 +374,7 @@ namespace ScheduleWidget
             MiniTimeInput.Text = "09:00";
             MiniTimeInput.IsEnabled = false;
             SetMiniRange(null);
+            SetMiniRepeat(null);
             MiniEditorMessage.Text = string.Empty;
         }
 
@@ -500,6 +585,7 @@ namespace ScheduleWidget
                 MiniTimeInput.IsEnabled = false;
             }
             SetMiniRange(item.EndDate); // 여러 날: its last day
+            SetMiniRepeat(RepeatRules.RuleOf(data.RepeatingSchedules, item)?.Repeat);
             miniDateInvalid = false;
             MiniEditorMessage.Text = string.Empty;
             MiniTitleInput.Focus();
@@ -591,40 +677,40 @@ namespace ScheduleWidget
                 return;
             }
 
-            ScheduleItem item = miniEditId.HasValue ? data.Schedules.FirstOrDefault(s => s.Id == miniEditId.Value) : null;
-            bool adding = item == null;
-            Guid? previousEditId = miniEditId;
-            if (item == null)
+            string repeatError = RepeatRules.CheckLength(miniRepeat, date, endPeriod);
+            if (repeatError != null)
             {
-                if (miniEditId.HasValue)
-                {
-                    MiniEditorMessage.Text = "수정할 일정을 찾을 수 없습니다.";
-                    return;
-                }
-                item = new ScheduleItem { Id = Guid.NewGuid() };
+                MiniEditorMessage.Text = repeatError;
+                return;
             }
-            Action apply = () =>
+
+            ScheduleItem item = miniEditId.HasValue ? data.Schedules.FirstOrDefault(s => s.Id == miniEditId.Value) : null;
+            Guid? previousEditId = miniEditId;
+            if (item == null && miniEditId.HasValue)
             {
-                item.Title = title;
-                item.Period = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                item.EndPeriod = endPeriod;
-                item.Time = time;
-            };
+                MiniEditorMessage.Text = "수정할 일정을 찾을 수 없습니다.";
+                return;
+            }
+            var edited = new ScheduleItem { Title = title, Period = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), EndPeriod = endPeriod, Time = time };
+            // A date of a 반복 일정: this one or this and the later ones (a changed 반복 is always for the later ones).
+            var rule = RepeatRules.RuleOf(data.RepeatingSchedules, item);
+            int scope = 1;
+            if (rule != null && rule.Repeat == miniRepeat)
+            {
+                bool stays = DayPopup.StaysOpen;
+                DayPopup.StaysOpen = true;
+                try { scope = AskRepeatEdit(this); }
+                finally { DayPopup.StaysOpen = stays; }
+                if (scope < 0) return;
+            }
+            ScheduleItem stored = null;
             bool saved = CommitScheduleChange(save =>
             {
-                bool committed = false;
-                try
-                {
-                    if (adding)
-                    {
-                        apply(); miniEditId = item.Id;
-                        committed = ScheduleChanges.Add(data.Schedules, item, save);
-                    }
-                    else committed = ScheduleChanges.Update(item, apply, save);
-                    return committed;
-                }
-                finally { if (!committed) miniEditId = previousEditId; }
+                stored = ScheduleChanges.SaveEdited(data, item, edited, miniRepeat, scope, save);
+                miniEditId = stored?.Id ?? previousEditId;
+                return stored != null;
             });
+            if (saved) item = stored;
             if (!saved)
             {
                 MiniEditorMessage.Text = "저장하지 못했습니다. 변경 내용을 유지했으니 다시 저장해 주세요.";
@@ -634,9 +720,11 @@ namespace ScheduleWidget
             }
 
             DateTime listDay = selectedDay ?? date;
+            string savedRepeat = miniRepeat;
             ResetMiniEditor(listDay);
             MiniEditorMessage.Text = date.ToString("M월 d일", CultureInfo.GetCultureInfo("ko-KR")) +
-                (item.EndDate.HasValue ? "~" + item.EndDate.Value.ToString("M월 d일", CultureInfo.GetCultureInfo("ko-KR")) : "") + "에 저장했습니다.";
+                (item.EndDate.HasValue ? "~" + item.EndDate.Value.ToString("M월 d일", CultureInfo.GetCultureInfo("ko-KR")) : "") + "에 저장했습니다." +
+                (RepeatRules.IsRule(savedRepeat) && item.IsRepeating ? " (" + RepeatRules.ShortLabel(savedRepeat) + " 반복)" : "");
             RefreshDaySchedules();
             MiniEditorPanel.Visibility = Visibility.Collapsed;
             e.Handled = true;
